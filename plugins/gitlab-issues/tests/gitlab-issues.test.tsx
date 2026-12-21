@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import type { On, SessionInfo } from 'claude-code'
+import type { On, SessionInfo, SessionState } from 'claude-code'
 import type { TestBody } from 'claude-code/testing'
 
 const NOW = Date.parse('2026-12-21T12:00:00Z')
@@ -76,7 +76,7 @@ type World = {
   issueCalls: number
   // the commands $.command.list() answers
   commands: string[]
-  status: 'busy' | 'waiting' | 'idle'
+  status: SessionState['status']
   // the command whose run rejects, when set
   failing?: string
 }
