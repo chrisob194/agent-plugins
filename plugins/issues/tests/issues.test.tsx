@@ -6,8 +6,17 @@ const NOW = Date.parse('2026-12-21T12:00:00Z')
 const HOUR = 3_600_000
 const DAY = 24 * HOUR
 const SURFACES = ['terminal', 'desktop'] as const
+const TRACKERS = ['github', 'gitlab'] as const
+type Tracker = (typeof TRACKERS)[number]
 const AMBER = '#f0b35a'
 const GREY = '#888888'
+
+// The remote each tracker's tests run under, and the CLI its driver calls.
+const REMOTE = {
+  github: 'git@github.com:team/my-project.git',
+  gitlab: 'https://gitlab.example.com/team/my-project.git',
+}
+const CLI = { github: 'gh', gitlab: 'glab' }
 
 // A row chip's text: padded on the terminal, bare on Desktop where its Box paints the color.
 const chipText = (surface: string, text: string) => (surface === 'terminal' ? ` ${text} ` : text)
@@ -18,9 +27,9 @@ const leaf = async (ui: Mounted, text: string) =>
   (await ui.findAll({ type: 'Text', text: new RegExp(`^${text}$`) })).at(-1)
 
 const PANE = {
-  plugin: 'gitlab-issues',
+  plugin: 'issues',
   component: 'Pane',
-  requestId: 'gitlab-issues',
+  requestId: 'issues',
   props: {
     title: 'Issues',
     isFocused: false,
@@ -32,7 +41,7 @@ const PANE = {
 } as const
 
 const BAND = {
-  plugin: 'gitlab-issues',
+  plugin: 'issues',
   component: 'AbovePrompt',
   props: {
     hasSurvey: false,
@@ -52,13 +61,16 @@ const LABELS = [
   { name: 'ready-for-agent', color: '#428bca' },
   { name: 'ready-for-human', color: '#5cb85c' },
   { name: 'weight::2', color: '#6699cc' },
+  { name: 'agent-ready', color: '#aa00aa' },
+  { name: 'wayfinder:map', color: '#00aaaa' },
 ]
 
-const issue = (iid: number, title: string, labels: string[], age: number) => ({
-  iid,
+type Fixture = { number: number; title: string; labels: string[]; age: number }
+const issue = (number: number, title: string, labels: string[], age: number): Fixture => ({
+  number,
   title,
   labels,
-  updated_at: new Date(NOW - age).toISOString(),
+  age,
 })
 
 const ISSUES = [
@@ -67,19 +79,47 @@ const ISSUES = [
   issue(35, 'Document the install script on Windows', ['needs-triage'], 8 * DAY),
 ]
 
+// Each tracker's own JSON for the same issues and labels.
+const asGitlab = (one: Fixture) => ({
+  iid: one.number,
+  title: one.title,
+  labels: one.labels,
+  updated_at: new Date(NOW - one.age).toISOString(),
+})
+const asGithub = (one: Fixture) => ({
+  number: one.number,
+  title: one.title,
+  labels: one.labels.map(name => ({ id: `L_${name}`, name, description: '', color: colorOfFixture(name).slice(1) })),
+  updatedAt: new Date(NOW - one.age).toISOString(),
+})
+const colorOfFixture = (name: string) => LABELS.find(one => one.name === name)?.color ?? '#000000'
+
 type World = {
-  issues: unknown[]
-  // stderr of a failing glab, or 'missing' when glab cannot start
+  // the remote `git remote -v` answers; null when the folder has none
+  remote: string | null
+  // the merged settings' pluginConfigs
+  pluginConfigs: Record<string, unknown>
+  issues: Fixture[]
+  // stderr of a failing CLI, 'missing' when it cannot start, 'timeout' when it hangs
   failure?: string
   // resolves a held issues call, when set
   hold?: Promise<void>
   issueCalls: number
+  // every tracker CLI argv run
+  calls: string[][]
   // the commands $.command.list() answers
   commands: string[]
   status: SessionState['status']
   // the command whose run rejects, when set
   failing?: string
 }
+
+const ok = (body: unknown) => ({
+  value: { exitCode: 0, stdout: typeof body === 'string' ? body : JSON.stringify(body), stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+})
+const failed = (stderr: string, exitCode = 1) => ({
+  value: { exitCode, stdout: '', stderr, isStdoutTruncated: false, isStderrTruncated: false },
+})
 
 const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
   const clock = mock.clock(on, { now: NOW })
@@ -97,6 +137,7 @@ const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
     return { text: '' }
   })
   on('session.info', () => ({ value: { state: { status: world.status } } as SessionInfo }))
+  on('settings.read', () => ({ value: { pluginConfigs: world.pluginConfigs } }))
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
     return { value: undefined }
@@ -108,35 +149,30 @@ const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
     return { result: {} }
   })
   on('process.run', async (_, e) => {
-    expect(e.argv[0]).toBe('glab')
-    if (world.failure === 'missing') return { deny: 'spawn glab ENOENT' }
-    if (world.failure === 'timeout') return { deny: 'glab api timed out after 60000 ms' }
-    const endpoint = String(e.argv[2])
-    if (endpoint.includes('/issues')) {
+    const argv = e.argv.map(String)
+    const [cli, noun] = argv
+    if (cli === 'git') {
+      expect(argv).toEqual(['git', 'remote', '-v'])
+      if (world.remote === null) return ok('')
+      return ok(`origin\t${world.remote} (fetch)\norigin\t${world.remote} (push)\n`)
+    }
+    expect(['gh', 'glab']).toContain(cli)
+    world.calls.push(argv)
+    if (world.failure === 'missing') return { deny: `spawn ${cli} ENOENT` }
+    if (world.failure === 'timeout') return { deny: `${cli} timed out after 60000 ms` }
+    const isIssues = cli === 'gh' ? noun === 'issue' : String(argv[2]).includes('/issues')
+    if (isIssues) {
       world.issueCalls += 1
       await world.hold
     }
-    const ok = (body: unknown) => ({
-      value: {
-        exitCode: 0,
-        stdout: JSON.stringify(body),
-        stderr: '',
-        isStdoutTruncated: false,
-        isStderrTruncated: false,
-      },
-    })
-    if (world.failure !== undefined)
-      return {
-        value: {
-          exitCode: 1,
-          stdout: '',
-          stderr: world.failure,
-          isStdoutTruncated: false,
-          isStderrTruncated: false,
-        },
-      }
-    if (endpoint.includes('/issues')) return ok(world.issues)
-    if (endpoint.includes('/labels')) return ok(LABELS)
+    if (world.failure !== undefined) return failed(world.failure)
+    if (cli === 'gh') {
+      if (noun === 'issue') return ok(world.issues.map(asGithub))
+      if (noun === 'label') return ok(LABELS.map(one => ({ name: one.name, color: one.color.slice(1) })))
+      return ok({ name: 'my-project' })
+    }
+    if (isIssues) return ok(world.issues.map(asGitlab))
+    if (String(argv[2]).includes('/labels')) return ok(LABELS)
     return ok({ name: 'my-project' })
   })
 
@@ -147,28 +183,116 @@ const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
 }
 
 const SKILLS = ['mattpocock-skills:triage', 'mattpocock-skills:implement', 'mattpocock-skills:wayfinder']
-const newWorld = (): World => ({ issues: [...ISSUES], issueCalls: 0, commands: [...SKILLS], status: 'idle' })
+const newWorld = (tracker: Tracker = 'gitlab'): World => ({
+  remote: REMOTE[tracker],
+  pluginConfigs: {},
+  issues: [...ISSUES],
+  issueCalls: 0,
+  calls: [],
+  commands: [...SKILLS],
+  status: 'idle',
+})
+const withOptions = (options: Record<string, unknown>) => ({ 'issues@agent-plugins': { options } })
 
-test('each issue is a card: bold amber number, bold title, chips and compact age', async ($, on) => {
-  await setup($, on, newWorld())
-  for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    expect((await ui.find({ type: 'Text', text: /^Issues · my-project$/ }))).toBeDefined()
-    const number = await ui.find({ type: 'Text', text: '#40' })
-    expect(number?.props.color).toBe(AMBER)
-    expect(number?.props.bold).toBe(true)
-    const title = await ui.find({ type: 'Text', text: 'Crash when the config file is empty' })
-    expect(title?.props.bold).toBe(true)
-    expect((await ui.find({ type: 'Text', text: chipText(surface, 'ready-for-agent') }))).toBeDefined()
-    expect((await ui.find({ type: 'Text', text: /^2d$/ }))).toBeDefined()
-    expect((await ui.find({ type: 'Text', text: /^8d$/ }))).toBeDefined()
-    expect((await ui.find({ type: 'Text', text: /^new$/ }))).toBeUndefined()
-    const cards = (await ui.findAll({ type: 'Box' })).filter(
-      box => box.props.borderStyle === 'round' && box.props.borderColor === GREY,
-    )
-    expect(cards).toHaveLength(3)
-    await ui.unmount()
+for (const tracker of TRACKERS)
+  test(`${tracker}: each issue is a card: bold amber number, bold title, chips and compact age`, async ($, on) => {
+    await setup($, on, newWorld(tracker))
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...PANE, surface })
+      expect((await ui.find({ type: 'Text', text: /^Issues · my-project$/ }))).toBeDefined()
+      const number = await ui.find({ type: 'Text', text: '#40' })
+      expect(number?.props.color).toBe(AMBER)
+      expect(number?.props.bold).toBe(true)
+      const title = await ui.find({ type: 'Text', text: 'Crash when the config file is empty' })
+      expect(title?.props.bold).toBe(true)
+      expect((await ui.find({ type: 'Text', text: chipText(surface, 'ready-for-agent') }))).toBeDefined()
+      expect((await ui.find({ type: 'Text', text: /^2d$/ }))).toBeDefined()
+      expect((await ui.find({ type: 'Text', text: /^8d$/ }))).toBeDefined()
+      expect((await ui.find({ type: 'Text', text: /^new$/ }))).toBeUndefined()
+      const cards = (await ui.findAll({ type: 'Box' })).filter(
+        box => box.props.borderStyle === 'round' && box.props.borderColor === GREY,
+      )
+      expect(cards).toHaveLength(3)
+      await ui.unmount()
+    }
+  })
+
+for (const tracker of TRACKERS)
+  test(`${tracker}: label colors are normalized to #rrggbb`, async ($, on) => {
+    await setup($, on, newWorld(tracker))
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...PANE, surface })
+      const dots = await ui.findAll({ type: 'Text', text: '● ' })
+      expect(dots.map(one => one.props.color)).toContain('#428bca')
+      await ui.unmount()
+    }
+  })
+
+test('github: issues come from gh issue list (no pull requests), never gh api', async ($, on) => {
+  const world = newWorld('github')
+  await setup($, on, world)
+  expect(world.calls).toContainEqual(['gh', 'issue', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title,labels,updatedAt'])
+  expect(world.calls).toContainEqual(['gh', 'label', 'list', '--limit', '100', '--json', 'name,color'])
+  expect(world.calls).toContainEqual(['gh', 'repo', 'view', '--json', 'name'])
+  expect(world.calls.filter(argv => argv[1] === 'api')).toEqual([])
+})
+
+test('tracker auto: a github.com remote reads GitHub, gitlab.com and self-hosted read GitLab', async ($, on) => {
+  const world = newWorld('github')
+  const { clock } = await setup($, on, world)
+  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh'])
+  for (const [remote, cli] of [
+    ['git@gitlab.com:team/my-project.git', 'glab'],
+    ['ssh://git@git.corp.example:2222/team/my-project.git', 'glab'],
+    ['https://github.com/team/my-project', 'gh'],
+  ] as const) {
+    world.remote = remote
+    world.calls = []
+    await clock.advance(61_000)
+    await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
+    await clock.settle()
+    expect(world.calls.map(argv => argv[0])).toContain(cli)
+    expect(new Set(world.calls.map(argv => argv[0])).size).toBe(1)
   }
+})
+
+test('tracker auto with no remote falls back to GitLab', async ($, on) => {
+  const world = newWorld()
+  world.remote = null
+  await setup($, on, world)
+  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab'])
+})
+
+test('an explicit tracker in the merged settings wins over the remote', async ($, on) => {
+  const world = newWorld('github')
+  world.pluginConfigs = withOptions({ tracker: 'gitlab' })
+  await setup($, on, world)
+  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab'])
+})
+
+test('the tracker option given at load applies when the settings hold none', { options: { tracker: 'github' } }, async ($, on) => {
+  const world = newWorld('gitlab')
+  await setup($, on, world)
+  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh'])
+})
+
+test('a settings change mid-session applies at the next refresh', async ($, on) => {
+  const world = newWorld('github')
+  const { clock } = await setup($, on, world)
+  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh'])
+  world.pluginConfigs = withOptions({ tracker: 'gitlab' })
+  world.calls = []
+  await clock.advance(61_000)
+  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
+  await clock.settle()
+  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab'])
+})
+
+test('a --plugin-dir key (issues@inline) is read too', async ($, on) => {
+  const world = newWorld('github')
+  world.pluginConfigs = { 'other@agent-plugins': { options: { tracker: 'github' } }, 'issues@inline': { options: { tracker: 'gitlab' } } }
+  await setup($, on, world)
+  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab'])
 })
 
 test('separators never wrap: one fixed rule clipped by a one-row box, at any width', async ($, on) => {
@@ -273,7 +397,7 @@ test('filter chips count per label, filter the rows, and say when none match', a
   const picker = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await picker.press({ key: 'label:bug' })
   await picker.unmount()
-  world.issues = ISSUES.filter(one => one.iid !== 40)
+  world.issues = ISSUES.filter(one => one.number !== 40)
   await $.tool.call({ tool: 'Bash', command: 'glab issue close 40' })
   await clock.settle()
   for (const surface of SURFACES) {
@@ -284,18 +408,55 @@ test('filter chips count per label, filter the rows, and say when none match', a
   }
 })
 
-test('the summary row shows the open count and the triage label counts', async ($, on) => {
-  await setup($, on, newWorld())
+for (const tracker of TRACKERS)
+  test(`${tracker}: the summary row shows the open count and the triage label counts`, async ($, on) => {
+    await setup($, on, newWorld(tracker))
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...BAND, surface })
+      expect(await ui.find({ type: 'Text', text: 'issues' })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /3 open/ })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /1 needs-triage/ })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /1 ready-for-agent/ })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /1 ready-for-human/ })).toBeDefined()
+      const squares = await ui.findAll({ type: 'Text', text: '■' })
+      expect(squares.map(one => one.props.color)).toEqual(['#e17d0f', '#428bca', '#5cb85c'])
+      await ui.unmount()
+    }
+  })
+
+test('custom triage labels drive the summary row and the action buttons', async ($, on) => {
+  const world = newWorld('github')
+  world.pluginConfigs = withOptions({
+    needsTriageLabel: 'bug',
+    readyForAgentLabel: 'agent-ready',
+    readyForHumanLabel: 'enhancement',
+    wayfinderMapLabel: 'weight::2',
+  })
+  world.issues = [
+    issue(40, 'Crash when the config file is empty', ['ready-for-agent'], 2 * DAY),
+    issue(41, 'Retry the export', ['agent-ready'], DAY),
+    issue(42, 'Map the rewrite', ['weight::2'], DAY),
+    issue(43, 'Odd crash', ['bug'], DAY),
+    issue(44, 'Nicer docs', ['enhancement'], DAY),
+  ]
+  await setup($, on, world)
   for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ ...BAND, surface })
-    expect(await ui.find({ type: 'Text', text: 'issues' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /3 open/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /1 needs-triage/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /1 ready-for-agent/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /1 ready-for-human/ })).toBeDefined()
-    const squares = await ui.findAll({ type: 'Text', text: '■' })
-    expect(squares.map(one => one.props.color)).toEqual(['#e17d0f', '#428bca', '#5cb85c'])
-    await ui.unmount()
+    const band = await $.ui.mount({ ...BAND, surface })
+    expect(await band.find({ type: 'Text', text: /1 bug/ })).toBeDefined()
+    expect(await band.find({ type: 'Text', text: /1 agent-ready/ })).toBeDefined()
+    expect(await band.find({ type: 'Text', text: /1 enhancement/ })).toBeDefined()
+    expect(await band.find({ type: 'Text', text: /ready-for-agent/ })).toBeUndefined()
+    const squares = await band.findAll({ type: 'Text', text: '■' })
+    expect(squares.map(one => one.props.color)).toEqual(['#1f1f1f', '#aa00aa', '#f0f0a0'])
+    await band.unmount()
+
+    const pane = await $.ui.mount({ ...PANE, surface })
+    const buttons = (await pane.findAll({ type: 'Button' })).filter(one => String(one.key).startsWith('action:'))
+    expect(buttons.map(one => one.key)).toEqual(['action:41', 'action:42', 'action:43'])
+    await pane.press({ key: 'action:41' })
+    expect(await pane.find({ type: 'Text', text: 'Clear this session and run /implement #41?' })).toBeDefined()
+    await pane.press({ key: 'cancel:41' })
+    await pane.unmount()
   }
 })
 
@@ -308,47 +469,76 @@ test('the first refresh marks nothing new', async ($, on) => {
   }
 })
 
-test('a Bash glab issue create refreshes and marks the new issue; ls does not', async ($, on) => {
-  const world = newWorld()
-  const { clock, toolIds } = await setup($, on, world)
-  expect(world.issueCalls).toBe(1)
+for (const tracker of TRACKERS)
+  test(`${tracker}: a Bash ${CLI[tracker]} issue create refreshes and marks the new issue; ls does not`, async ($, on) => {
+    const cli = CLI[tracker]
+    const world = newWorld(tracker)
+    const { clock, toolIds } = await setup($, on, world)
+    expect(world.issueCalls).toBe(1)
 
-  await $.tool.call({ tool: 'Bash', command: 'ls' })
-  await clock.settle()
-  expect(world.issueCalls).toBe(1)
+    await $.tool.call({ tool: 'Bash', command: 'ls' })
+    await clock.settle()
+    expect(world.issueCalls).toBe(1)
 
-  world.issues = [issue(42, 'Add retry to the export job', ['enhancement', 'needs-triage'], 0), ...ISSUES]
-  await $.tool.call({ tool: 'Bash', command: 'glab issue create --title "Add retry"' })
-  await clock.settle()
-  expect(world.issueCalls).toBe(2)
+    world.issues = [issue(42, 'Add retry to the export job', ['enhancement', 'needs-triage'], 0), ...ISSUES]
+    await $.tool.call({ tool: 'Bash', command: `${cli} issue create --title "Add retry"` })
+    await clock.settle()
+    expect(world.issueCalls).toBe(2)
 
-  for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await ui.find({ type: 'Text', text: /^new$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /after glab issue create/ })).toBeDefined()
-    expect(await ui.findAll({ type: 'Text', text: /^new$/ })).toHaveLength(1)
-    await ui.unmount()
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...PANE, surface })
+      expect(await ui.find({ type: 'Text', text: /^new$/ })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: new RegExp(`after ${cli} issue create`) })).toBeDefined()
+      expect(await ui.findAll({ type: 'Text', text: /^new$/ })).toHaveLength(1)
+      await ui.unmount()
 
-    const row = await $.ui.mount({
-      plugin: 'gitlab-issues',
-      surface,
-      component: 'ToolUse',
-      requestId: toolIds[1]!,
-      props: {
-        tool_use_id: toolIds[1]!,
-        tool: 'Bash',
-        input: { command: 'glab issue create --title "Add retry"' },
-        isRunning: false,
-        isErrored: false,
-        isInterrupted: false,
-      },
-    })
-    expect(
-      await row.find({ type: 'Text', text: '⎿ issues: pane refreshed (glab command detected)' }),
-    ).toBeDefined()
-    await row.unmount()
-  }
-})
+      const row = await $.ui.mount({
+        plugin: 'issues',
+        surface,
+        component: 'ToolUse',
+        requestId: toolIds[1]!,
+        props: {
+          tool_use_id: toolIds[1]!,
+          tool: 'Bash',
+          input: { command: `${cli} issue create --title "Add retry"` },
+          isRunning: false,
+          isErrored: false,
+          isInterrupted: false,
+        },
+      })
+      expect(
+        await row.find({ type: 'Text', text: `⎿ issues: pane refreshed (${cli} command detected)` }),
+      ).toBeDefined()
+      await row.unmount()
+    }
+  })
+
+const RECOGNIZED = {
+  github: {
+    yes: ['gh issue list', 'gh issue close 3', 'gh api repos/team/my-project/issues/3/comments', 'cd x && gh issue edit 3 --add-label bug'],
+    no: ['glab issue list', 'gh pr list', 'gh api repos/team/my-project/pulls', 'echo high issue'],
+  },
+  gitlab: {
+    yes: ['glab issue list', 'glab issue close 3', 'glab api projects/:id/issues/3/notes'],
+    no: ['gh issue list', 'glab mr list', 'glab api projects/:id/merge_requests'],
+  },
+}
+
+for (const tracker of TRACKERS)
+  test(`${tracker}: the driver recognizes only its own CLI's issue commands`, async ($, on) => {
+    const world = newWorld(tracker)
+    const { clock } = await setup($, on, world)
+    for (const command of RECOGNIZED[tracker].no) {
+      await $.tool.call({ tool: 'Bash', command })
+      await clock.settle()
+    }
+    expect(world.issueCalls, 'no refresh').toBe(1)
+    for (const command of RECOGNIZED[tracker].yes) {
+      await $.tool.call({ tool: 'Bash', command })
+      await clock.settle()
+    }
+    expect(world.issueCalls).toBe(1 + RECOGNIZED[tracker].yes.length)
+  })
 
 test('prompt submit refreshes only when the data is older than 60 s', async ($, on) => {
   const world = newWorld()
@@ -374,23 +564,39 @@ test('the timed refresh runs at the configured interval', { options: { refreshMi
   expect(world.issueCalls).toBe(2)
 })
 
-const ERRORS = [
-  ['missing', 'glab is not installed (or not on PATH).'],
-  ['timeout', 'GitLab API error: glab did not answer in time.'],
+const ERRORS: readonly (readonly [Tracker, string, string])[] = [
+  ['gitlab', 'missing', 'glab is not installed (or not on PATH).'],
+  ['gitlab', 'timeout', 'GitLab API error: glab did not answer in time.'],
   [
+    'gitlab',
     'Unable to expand placeholder in path: none of the git remotes configured for this repository point to a known GitLab host. Please use `glab auth login` to authenticate.',
     'No GitLab remote in this folder.',
   ],
-  ['GET https://gitlab.com/api/v4/projects/1: 401 {message: 401 Unauthorized}', 'glab is not logged in: run glab auth login.'],
-  ['GET https://gitlab.com/api/v4/projects/1/issues: 500 Internal Server Error', 'GitLab API error: GET https://gitlab.com/api/v4/projects/1/issues: 500 Internal Server Error'],
-] as const
+  ['gitlab', 'GET https://gitlab.com/api/v4/projects/1: 401 {message: 401 Unauthorized}', 'glab is not logged in: run glab auth login.'],
+  ['gitlab', 'GET https://gitlab.com/api/v4/projects/1/issues: 500 Internal Server Error', 'GitLab API error: GET https://gitlab.com/api/v4/projects/1/issues: 500 Internal Server Error'],
+  ['github', 'missing', 'gh is not installed (or not on PATH).'],
+  ['github', 'timeout', 'GitHub API error: gh did not answer in time.'],
+  [
+    'github',
+    'none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use `gh auth login`',
+    'No GitHub remote in this folder.',
+  ],
+  ['github', 'no git remotes found', 'No GitHub remote in this folder.'],
+  [
+    'github',
+    'To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.',
+    'gh is not logged in: run gh auth login.',
+  ],
+  ['github', 'HTTP 401: Bad credentials (https://api.github.com/graphql)', 'gh is not logged in: run gh auth login.'],
+  ['github', "GraphQL: Could not resolve to a Repository with the name 'team/my-project'. (repository)", "GitHub API error: GraphQL: Could not resolve to a Repository with the name 'team/my-project'. (repository)"],
+]
 
-for (const [failure, message] of ERRORS) {
-  test(`error state: ${message}`, async ($, on) => {
-    const world = newWorld()
+for (const [tracker, failure, message] of ERRORS) {
+  test(`${tracker} error state: ${message}`, async ($, on) => {
+    const world = newWorld(tracker)
     const { clock } = await setup($, on, world)
     world.failure = failure
-    await $.tool.call({ tool: 'Bash', command: 'glab issue list' })
+    await $.tool.call({ tool: 'Bash', command: `${CLI[tracker]} issue list` })
     await clock.settle()
     for (const surface of SURFACES) {
       const pane = await $.ui.mount({ ...PANE, surface })

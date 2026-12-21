@@ -13,7 +13,7 @@ if (state?.status !== 'idle') return refuse()
 if (state?.status === 'busy') return refuse()
 ```
 
-Example: `runAction` in `plugins/gitlab-issues/hooks/register.tsx`.
+Example: `runAction` in `plugins/issues/hooks/register.tsx`.
 
 ## Mocks use the engine's real types
 
@@ -27,7 +27,7 @@ type World = { status: SessionState['status'] }
 ## Comments
 
 - One line, and it says why, not what.
-- A known limit is marked `// shortcut: <limit>, <when to revisit>`. Example: issue paging in `plugins/gitlab-issues/hooks/register.tsx`.
+- A known limit is marked `// shortcut: <limit>, <when to revisit>`. Example: issue paging in `plugins/issues/hooks/drivers.ts`.
 
 ## UI tests cover every surface
 
@@ -38,4 +38,4 @@ const SURFACES = ['terminal', 'desktop'] as const
 for (const surface of SURFACES) { /* mount and assert */ }
 ```
 
-The exception is a test whose assertions differ on each surface, such as `row chips` in `plugins/gitlab-issues/tests/gitlab-issues.test.tsx`. It mounts each surface by name and asserts what that surface paints.
+The exception is a test whose assertions differ on each surface, such as `row chips` in `plugins/issues/tests/issues.test.tsx`. It mounts each surface by name and asserts what that surface paints.

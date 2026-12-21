@@ -1,0 +1,45 @@
+{
+  "name": "issues",
+  "version": "0.4.0",
+  "description": "A pane beside the chat with the repo's open issues (GitHub or GitLab) and their colored labels, refreshed after the agent's gh or glab issue commands.",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "refreshMinutes": {
+      "type": "number",
+      "title": "Timed refresh (minutes)",
+      "description": "How often the issue list is refreshed in the background, to catch changes made outside the session.",
+      "default": 10
+    },
+    "tracker": {
+      "type": "string",
+      "title": "Tracker",
+      "description": "Where the repo's issues live. auto: GitHub when the git remote's host is github.com, GitLab otherwise.",
+      "options": ["auto", "github", "gitlab"],
+      "default": "auto"
+    },
+    "needsTriageLabel": {
+      "type": "string",
+      "title": "Needs-triage label",
+      "description": "The label of issues waiting for triage: counted in the summary row, gives a card the Triage button.",
+      "default": "needs-triage"
+    },
+    "readyForAgentLabel": {
+      "type": "string",
+      "title": "Ready-for-agent label",
+      "description": "The label of issues an agent can pick up: counted in the summary row, gives a card the Implement button.",
+      "default": "ready-for-agent"
+    },
+    "readyForHumanLabel": {
+      "type": "string",
+      "title": "Ready-for-human label",
+      "description": "The label of issues left to a person: counted in the summary row.",
+      "default": "ready-for-human"
+    },
+    "wayfinderMapLabel": {
+      "type": "string",
+      "title": "Wayfinder map label",
+      "description": "The label of a wayfinder map issue: gives a card the Wayfind button.",
+      "default": "wayfinder:map"
+    }
+  }
+}
