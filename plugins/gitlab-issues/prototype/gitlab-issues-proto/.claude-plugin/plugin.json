@@ -1,0 +1,1 @@
+{ "name": "gitlab-issues-proto", "version": "0.1.0", "description": "PROTOTYPE (throwaway, issue #5): three variants of the gitlab-issues pane, switchable inside the pane.", "types": "./types/index.d.ts" }
