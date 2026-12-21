@@ -665,6 +665,41 @@ test('the timed refresh runs at the configured interval', { options: { refreshMi
   expect(world.issueCalls).toBe(2)
 })
 
+test('a refused session swap triggers no refresh', async ($, on) => {
+  const world = newWorld()
+  on('session.load', () => ({ skip: 'vetoed' }))
+  const { clock } = await setup($, on, world)
+  const result = await $.session.load({ messages: [] })
+  await clock.settle()
+  expect(result.skip).toBe('vetoed')
+  expect(world.issueCalls).toBe(1)
+})
+
+// The kit cannot bind a new session (an { id } is core's alone), so the restart a swap
+// runs is exercised through session.start, which runs the same one.
+test('restarting the checks leaves one timer: one timed fetch per interval', { options: { refreshMinutes: 2 } }, async ($, on) => {
+  const world = newWorld()
+  const { clock } = await setup($, on, world)
+  await clock.advance(60_000)
+  for (let i = 0; i < 3; i++) {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await clock.settle()
+  }
+  const before = world.issueCalls
+  for (const surface of SURFACES) {
+    const pane = await $.ui.mount({ ...PANE, surface })
+    expect(await pane.find({ type: 'Text', text: /next check in 2 min/ })).toBeDefined()
+    await pane.unmount()
+  }
+  // the timed check runs when the footer said, once, and not at the first timer's tick
+  await clock.advance(2 * 60_000 - 1)
+  await clock.settle()
+  expect(world.issueCalls).toBe(before)
+  await clock.advance(1)
+  await clock.settle()
+  expect(world.issueCalls).toBe(before + 1)
+})
+
 const ERRORS: readonly (readonly [Tracker, string, string])[] = [
   ['gitlab', 'missing', 'glab is not installed (or not on PATH).'],
   ['gitlab', 'timeout', 'GitLab API error: glab did not answer in time.'],
