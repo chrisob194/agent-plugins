@@ -19,8 +19,8 @@ export type Driver = {
   recognize: (command: string) => string | undefined
 }
 
-// A tracker CLI and the words its errors are told in.
-const runner = (cli: string, tracker: string) => {
+// Runs one tracker CLI for JSON; its failures become Problems worded for that tracker.
+const jsonCli = (cli: string, tracker: string) => {
   const explain = (stderr: string): string => {
     if (/not a git repository|none of the git remotes|no git remotes?\b/i.test(stderr))
       return `No ${tracker} remote in this folder.`
@@ -62,12 +62,12 @@ const recognizer = (cli: string) => (command: string) => {
   return `after ${cli} ${hit[1]}`
 }
 
-const hashed = (color: string) => (color.startsWith('#') ? color : `#${color}`)
+const withHash = (color: string) => (color.startsWith('#') ? color : `#${color}`)
 
 type GitlabIssue = { iid: number; title: string; labels: string[]; updated_at: string }
 
-const glab = runner('glab', 'GitLab')
-export const gitlab: Driver = {
+const glab = jsonCli('glab', 'GitLab')
+const gitlab: Driver = {
   name: 'gitlab',
   cli: 'glab',
   recognize: recognizer('glab'),
@@ -86,15 +86,15 @@ export const gitlab: Driver = {
         labels: one.labels,
         updatedAt: one.updated_at,
       })),
-      labels: (labels as Label[]).map(({ name, color }) => ({ name, color: hashed(color) })),
+      labels: (labels as Label[]).map(({ name, color }) => ({ name, color: withHash(color) })),
     }
   },
 }
 
 type GithubIssue = { number: number; title: string; labels: { name: string }[]; updatedAt: string }
 
-const gh = runner('gh', 'GitHub')
-export const github: Driver = {
+const gh = jsonCli('gh', 'GitHub')
+const github: Driver = {
   name: 'github',
   cli: 'gh',
   recognize: recognizer('gh'),
@@ -114,12 +114,12 @@ export const github: Driver = {
         labels: one.labels.map(label => label.name),
         updatedAt: one.updatedAt,
       })),
-      labels: (labels as Label[]).map(({ name, color }) => ({ name, color: hashed(color) })),
+      labels: (labels as Label[]).map(({ name, color }) => ({ name, color: withHash(color) })),
     }
   },
 }
 
-export const DRIVERS: Record<TrackerName, Driver> = { github, gitlab }
+const DRIVERS: Record<TrackerName, Driver> = { github, gitlab }
 
 export type Config = { tracker: 'auto' | TrackerName; roles: Roles }
 
@@ -130,44 +130,40 @@ export const DEFAULT_ROLES: Roles = {
   wayfinderMap: 'wayfinder:map',
 }
 
-const DEFAULTS = {
-  tracker: 'auto',
-  needsTriageLabel: 'needs-triage',
-  readyForAgentLabel: 'ready-for-agent',
-  readyForHumanLabel: 'ready-for-human',
-  wayfinderMapLabel: 'wayfinder:map',
+// Each role's option key in the manifest's userConfig.
+const ROLE_OPTIONS: Record<keyof Roles, string> = {
+  needsTriage: 'needsTriageLabel',
+  readyForAgent: 'readyForAgentLabel',
+  readyForHuman: 'readyForHumanLabel',
+  wayfinderMap: 'wayfinderMapLabel',
 }
 
-// This plugin's options in the merged settings: installed as issues@<marketplace>, issues@inline by --plugin-dir.
-const ownOptions = (pluginConfigs: unknown): Record<string, unknown> => {
-  if (typeof pluginConfigs !== 'object' || pluginConfigs === null) return {}
+// This plugin's entry in the merged settings: installed as issues@<marketplace>, issues@inline by --plugin-dir.
+const ownOptions = (pluginConfigs: unknown): Record<string, unknown> | undefined => {
+  if (typeof pluginConfigs !== 'object' || pluginConfigs === null) return undefined
   const [, entry] =
     Object.entries(pluginConfigs).find(([key]) => key === 'issues' || key.startsWith('issues@')) ?? []
   const options = (entry as { options?: unknown } | undefined)?.options
-  return typeof options === 'object' && options !== null ? (options as Record<string, unknown>) : {}
+  return typeof options === 'object' && options !== null ? (options as Record<string, unknown>) : undefined
 }
 
-// The options in the merged settings' pluginConfigs, over those the module loaded with.
+// The plugin's entry in the merged settings when there is one, so a removed option falls back to its default;
+// else the options the module loaded with.
 export const resolveConfig = (pluginConfigs: unknown, loaded: PluginOptions): Config => {
-  const merged: Record<string, unknown> = { ...DEFAULTS, ...loaded, ...ownOptions(pluginConfigs) }
-  const text = (key: keyof typeof DEFAULTS) => {
-    const value = merged[key]
-    return typeof value === 'string' && value.trim() !== '' ? value.trim() : DEFAULTS[key]
+  const options: Record<string, unknown> = ownOptions(pluginConfigs) ?? loaded
+  const text = (key: string, fallback: string) => {
+    const value = options[key]
+    return typeof value === 'string' && value.trim() !== '' ? value.trim() : fallback
   }
-  const tracker = text('tracker')
-  return {
-    tracker: tracker === 'github' || tracker === 'gitlab' ? tracker : 'auto',
-    roles: {
-      needsTriage: text('needsTriageLabel'),
-      readyForAgent: text('readyForAgentLabel'),
-      readyForHuman: text('readyForHumanLabel'),
-      wayfinderMap: text('wayfinderMapLabel'),
-    },
-  }
+  const tracker = text('tracker', 'auto')
+  const roles = { ...DEFAULT_ROLES }
+  for (const role of Object.keys(ROLE_OPTIONS) as (keyof Roles)[])
+    roles[role] = text(ROLE_OPTIONS[role], DEFAULT_ROLES[role])
+  return { tracker: tracker in DRIVERS ? (tracker as TrackerName) : 'auto', roles }
 }
 
 // The host of a remote URL, scp-like (git@host:path) or with a scheme.
-export const hostOf = (url: string): string | undefined => {
+const hostOf = (url: string): string | undefined => {
   const withScheme = /^[a-z][\w+.-]*:\/\/(?:[^@/]+@)?([^/:]+)/i.exec(url)
   if (withScheme) return withScheme[1]!.toLowerCase()
   return /^(?:[^@/]+@)?([^/:]+):/.exec(url)?.[1]?.toLowerCase()

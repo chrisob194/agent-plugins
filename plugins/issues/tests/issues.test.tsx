@@ -288,6 +288,19 @@ test('a settings change mid-session applies at the next refresh', async ($, on) 
   expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab'])
 })
 
+test('an option removed from the settings mid-session falls back to its default, not the load-time value', { options: { tracker: 'gitlab' } }, async ($, on) => {
+  const world = newWorld('github')
+  world.pluginConfigs = withOptions({ tracker: 'gitlab' })
+  const { clock } = await setup($, on, world)
+  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab'])
+  world.pluginConfigs = withOptions({})
+  world.calls = []
+  await clock.advance(61_000)
+  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
+  await clock.settle()
+  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh'])
+})
+
 test('a --plugin-dir key (issues@inline) is read too', async ($, on) => {
   const world = newWorld('github')
   world.pluginConfigs = { 'other@agent-plugins': { options: { tracker: 'github' } }, 'issues@inline': { options: { tracker: 'gitlab' } } }

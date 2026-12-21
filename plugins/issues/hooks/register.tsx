@@ -63,7 +63,7 @@ let loaded: PluginOptions = {}
 let current: Driver | undefined
 
 // The drivers run their CLIs through this, never through $ itself.
-const runner =
+const runIn =
   ($: EngineInterface): Run =>
   argv =>
     $.process.run(argv, { timeoutMs: 60_000 })
@@ -82,7 +82,7 @@ const readConfig = async ($: EngineInterface): Promise<Config> => {
 const fetchOnce = async ($: EngineInterface, trigger: string) => {
   const at = await $.clock.now()
   const { tracker, roles } = await readConfig($)
-  const run = runner($)
+  const run = runIn($)
   const driver = await resolveDriver(tracker, run)
   current = driver
   try {
@@ -220,7 +220,7 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const ran = await next(e)
     if (ran.deny !== undefined) return ran
-    const driver = current ?? (await resolveDriver((await readConfig($)).tracker, runner($)))
+    const driver = current ?? (await resolveDriver((await readConfig($)).tracker, runIn($)))
     const trigger = driver.recognize(e.command)
     if (trigger !== undefined) {
       await update($, detected, seen => [...seen, { id: e.tool_use_id, cli: driver.cli }].slice(-50))
