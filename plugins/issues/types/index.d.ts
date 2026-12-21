@@ -24,6 +24,22 @@ export type Snapshot = {
   roles: Roles
   // null before the first refresh
   tracker: TrackerName | null
+  // the repo's default branch, from the tracker; null until a refresh answers it
+  defaultBranch: string | null
+}
+// How far the local default branch is ahead of and behind the remote's, as last fetched.
+export type Drift = { ahead: number; behind: number }
+// The local git state the branch indicator draws.
+export type BranchState = {
+  // the remote git fetches from: origin, else the first
+  remote: string
+  defaultBranch: string
+  // the checked-out branch, HEAD when detached
+  branch: string
+  // tracked changes in the working tree; untracked files do not count
+  dirty: boolean
+  // null when the local or the remote-tracking default branch is missing
+  drift: Drift | null
 }
 
 declare module 'claude-code' {
@@ -36,6 +52,8 @@ declare module 'claude-code' {
       detected: { id: string; cli: string }[]
       // number of the card asking to confirm its action, null when none asks
       confirming: number | null
+      // null outside a git repo, without a remote, or before the default branch is known
+      branch: BranchState | null
     }
   }
 }

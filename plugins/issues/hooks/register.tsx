@@ -1,9 +1,11 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, PluginOptions, Register, RenderChildren } from 'claude-code'
+import type { ElementTable, EngineInterface, PluginOptions, Register, RenderChildren } from 'claude-code'
 
-import type { Issue, Label, Roles, Snapshot } from '../types'
+import type { BranchState, Issue, Label, Roles, Snapshot } from '../types'
 import { DEFAULT_ROLES, Problem, resolveConfig, resolveDriver } from './drivers'
 import type { Config, Driver, Run } from './drivers'
+import { align, changesBranch, describe, pull, readBranch } from './git'
+import type { Tone } from './git'
 
 const PANE = 'issues'
 const AMBER = '#f0b35a'
@@ -11,6 +13,14 @@ const NEW_ROW = '#1c1a14'
 const GREY = '#888888'
 const STALE_MS = 60_000
 const RULE_WIDTH = 400 // wider than any pane
+// Generous colors, as the issue asked: the indicator must stand out at a glance.
+const TONES: Record<Tone, string | undefined> = {
+  dim: undefined,
+  branch: '#c792ea',
+  clean: '#c3e88d',
+  warn: AMBER,
+  bad: '#f07178',
+}
 // The labels the summary row counts, in its order.
 const triageOf = (roles: Roles) => [roles.needsTriage, roles.readyForAgent, roles.readyForHuman]
 // The next skill for an issue, from the first of its labels found here.
@@ -32,14 +42,31 @@ const EMPTY: Snapshot = {
   error: null,
   roles: DEFAULT_ROLES,
   tracker: null,
+  defaultBranch: null,
 }
 const snapshot = atom({ plugin: 'issues', key: 'snapshot' } as const, EMPTY, {
-  shape: 'snapshot-2',
+  shape: 'snapshot-3',
 })
 const filter = atom({ plugin: 'issues', key: 'filter' } as const, null)
 const nextCheckAt = atom({ plugin: 'issues', key: 'nextCheckAt' } as const, 0)
 const detected = atom({ plugin: 'issues', key: 'detected' } as const, [])
 const confirming = atom({ plugin: 'issues', key: 'confirming' } as const, null)
+const branch = atom({ plugin: 'issues', key: 'branch' } as const, null)
+
+// Never fetches, so it can run after every refresh and every git command of the agent.
+const rereadBranch = async ($: EngineInterface) => {
+  const { defaultBranch } = await read($, snapshot)
+  const state = defaultBranch === null ? null : await readBranch(runIn($), defaultBranch)
+  await update($, branch, () => state)
+}
+
+// The confirm row names every step, so a branch switch never comes as a surprise.
+const confirmText = (shown: string, state: BranchState | null) => {
+  if (state === null) return `Clear this session and run ${shown}?`
+  if (state.branch !== state.defaultBranch)
+    return `Switch to ${state.defaultBranch}, pull, clear this session and run ${shown}?`
+  return `Pull ${state.defaultBranch}, clear this session and run ${shown}?`
+}
 
 const runAction = async ($: EngineInterface, action: Action, number: number) => {
   await update($, confirming, () => null)
@@ -49,11 +76,37 @@ const runAction = async ($: EngineInterface, action: Action, number: number) => 
     await $.ui.toast(`Claude is working: run ${shown} again when the turn ends.`)
     return
   }
+  const { defaultBranch } = await read($, snapshot)
+  const refusal =
+    defaultBranch === null
+      ? `The default branch is not known yet: ${shown} not run.`
+      : await align(runIn($), defaultBranch, shown)
+  await rereadBranch($)
+  if (refusal !== undefined) {
+    await $.ui.toast(refusal)
+    return
+  }
   try {
     await $.command.run({ command: 'clear' })
     await $.command.run({ command: action.command, args: `#${number}` })
   } catch (err) {
     await $.ui.toast(`${shown} failed: ${err instanceof Error ? err.message : String(err)}`)
+  }
+}
+
+// A second press while a Pull runs does nothing.
+let isPulling = false
+
+const pullDefault = async ($: EngineInterface) => {
+  const { defaultBranch } = await read($, snapshot)
+  if (defaultBranch === null || isPulling) return
+  isPulling = true
+  try {
+    const outcome = await pull(runIn($), defaultBranch)
+    await rereadBranch($)
+    await $.ui.toast(outcome)
+  } finally {
+    isPulling = false
   }
 }
 
@@ -86,7 +139,7 @@ const fetchOnce = async ($: EngineInterface, trigger: string) => {
   const driver = await resolveDriver(tracker, run)
   current = driver
   try {
-    const { project, issues, labels } = await driver.fetch(run)
+    const { project, defaultBranch, issues, labels } = await driver.fetch(run)
     await update($, snapshot, prev => {
       // another tracker's numbers are no baseline for "new"
       const known = prev.issues && prev.tracker === driver.name && new Set(prev.issues.map(one => one.number))
@@ -100,6 +153,7 @@ const fetchOnce = async ($: EngineInterface, trigger: string) => {
         error: null,
         roles,
         tracker: driver.name,
+        defaultBranch,
       }
     })
   } catch (err) {
@@ -107,6 +161,8 @@ const fetchOnce = async ($: EngineInterface, trigger: string) => {
     // The last good list stays as the baseline for "new", but the pane shows the error.
     await update($, snapshot, prev => ({ ...prev, at, trigger, error, roles }))
   }
+  // a failed fetch keeps the last known default branch
+  await rereadBranch($)
 }
 
 // WCAG relative luminance of a #rrggbb color.
@@ -162,6 +218,17 @@ const colorOf = (labels: Label[], name: string) => {
   const color = labels.find(one => one.name === name)?.color ?? ''
   return /^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : GREY
 }
+
+// The branch indicator, one Text of colored pieces; the Nerd Font glyph only on the terminal.
+const indicator = (Text: ElementTable['Text'], state: BranchState, surface: string) => (
+  <Text>
+    {describe(state, surface === 'terminal' ? '\ue0a0' : '⎇').map(piece => (
+      <Text color={TONES[piece.tone]} dimColor={piece.tone === 'dim'} bold={piece.tone !== 'dim'}>
+        {piece.text}
+      </Text>
+    ))}
+  </Text>
+)
 
 // At most one refresh runs; triggers that arrive meanwhile queue one more.
 let isRunning = false
@@ -226,6 +293,8 @@ export const register: Register = (on, options) => {
       await update($, detected, seen => [...seen, { id: e.tool_use_id, cli: driver.cli }].slice(-50))
       void refresh($, trigger)
     }
+    // the indicator follows where the agent works, without a fetch or an issue refetch
+    if (changesBranch(e.command)) void rereadBranch($)
 
     return ran
   })
@@ -261,13 +330,16 @@ export const register: Register = (on, options) => {
     if (e.props.hasSurvey) return next(e)
     const { Box, Text } = $.ui.resolve(e)
     const snap = await read($, snapshot)
+    const state = await read($, branch)
     const title = <Text bold>issues</Text>
+    const where = state && indicator(Text, state, e.surface)
 
     if (snap.error !== null)
       return (
         <Box gap={3}>
           {title}
           <Text color="error">{snap.error}</Text>
+          {where}
         </Box>
       )
     if (snap.issues === null)
@@ -275,6 +347,7 @@ export const register: Register = (on, options) => {
         <Box gap={3}>
           {title}
           <Text dimColor>loading…</Text>
+          {where}
         </Box>
       )
     const issues = snap.issues
@@ -296,6 +369,7 @@ export const register: Register = (on, options) => {
             </Text>
           </Box>
         ))}
+        {where}
       </Box>
     )
   })
@@ -307,6 +381,7 @@ export const register: Register = (on, options) => {
     const nextAt = await read($, nextCheckAt)
     const now = await $.clock.now()
     const confirmingNumber = await read($, confirming)
+    const state = await read($, branch)
     const commands = new Set((await $.command.list()).map(one => one.name))
     const isTerminal = e.surface === 'terminal'
     // A rule that never wraps: a line wider than any pane, clipped by its one-row box.
@@ -353,11 +428,21 @@ export const register: Register = (on, options) => {
     }
 
     const header = (
-      <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>
-        <Text bold>{snap.project ? `Issues · ${snap.project}` : 'Issues'}</Text>
-        <Text dimColor>
-          {snap.at === 0 ? 'loading…' : `refreshed ${ago(now - snap.at)} · ${snap.trigger}`}
-        </Text>
+      <Box flexDirection="column">
+        <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>
+          <Text bold>{snap.project ? `Issues · ${snap.project}` : 'Issues'}</Text>
+          <Text dimColor>
+            {snap.at === 0 ? 'loading…' : `refreshed ${ago(now - snap.at)} · ${snap.trigger}`}
+          </Text>
+        </Box>
+        {state && (
+          <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>
+            {indicator(Text, state, e.surface)}
+            <Button key="pull" onPress={() => pullDefault($)}>
+              <Text>{`Pull ${state.defaultBranch}`}</Text>
+            </Button>
+          </Box>
+        )}
       </Box>
     )
     const footer = (
@@ -443,7 +528,7 @@ export const register: Register = (on, options) => {
           </Box>
           {action && confirmingNumber === one.number && (
             <Box flexWrap="wrap" columnGap={1}>
-              <Text wrap="wrap">{`Clear this session and run ${slash(action, one.number)}?`}</Text>
+              <Text wrap="wrap">{confirmText(slash(action, one.number), state)}</Text>
               <Button key={`run:${one.number}`} variant="primary" onPress={() => runAction($, action, one.number)}>
                 <Text>Clear and run</Text>
               </Button>
