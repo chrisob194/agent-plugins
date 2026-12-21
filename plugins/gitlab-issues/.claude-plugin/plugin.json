@@ -1,6 +1,6 @@
 {
   "name": "gitlab-issues",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A pane beside the chat with the current GitLab project's open issues and their colored labels, refreshed after the agent's glab issue commands.",
   "types": "./types/index.d.ts",
   "userConfig": {

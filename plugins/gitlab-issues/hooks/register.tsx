@@ -390,7 +390,8 @@ export const register: Register = (on, options) => {
       <Box flexDirection="column">
         {filterBar}
         {rule}
-        <Box flexDirection="column" overflowY="scroll">
+        {/* other surfaces scroll the whole tree, and Desktop's older engine refuses the prop */}
+        <Box flexDirection="column" overflowY={e.surface === 'terminal' ? 'scroll' : undefined}>
           {shown.length === 0 ? (
             <Text dimColor>
               {selected === null ? 'No open issues.' : 'No open issues with this label.'}
