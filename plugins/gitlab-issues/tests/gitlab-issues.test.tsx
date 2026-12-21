@@ -6,6 +6,16 @@ const NOW = Date.parse('2026-12-21T12:00:00Z')
 const HOUR = 3_600_000
 const DAY = 24 * HOUR
 const SURFACES = ['terminal', 'desktop'] as const
+const AMBER = '#f0b35a'
+const GREY = '#888888'
+
+// A row chip's text: padded on the terminal, bare on Desktop where its Box paints the color.
+const chipText = (surface: string, text: string) => (surface === 'terminal' ? ` ${text} ` : text)
+
+type Mounted = { findAll: (query: { type: string; text: RegExp }) => Promise<{ props: Record<string, unknown> }[]> }
+// The innermost Text showing exactly this: a chip's wrapping Text shows the same words.
+const leaf = async (ui: Mounted, text: string) =>
+  (await ui.findAll({ type: 'Text', text: new RegExp(`^${text}$`) })).at(-1)
 
 const PANE = {
   plugin: 'gitlab-issues',
@@ -117,19 +127,65 @@ const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
 
 const newWorld = (): World => ({ issues: [...ISSUES], issueCalls: 0 })
 
-test('rows show number, title, chips and relative update time', async ($, on) => {
+test('each issue is a card: bold amber number, bold title, chips and compact age', async ($, on) => {
   await setup($, on, newWorld())
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect((await ui.find({ type: 'Text', text: /^Issues · my-project$/ }))).toBeDefined()
-    expect((await ui.find({ type: 'Text', text: '#40' }))).toBeDefined()
-    expect((await ui.find({ type: 'Text', text: 'Crash when the config file is empty' }))).toBeDefined()
-    expect((await ui.find({ type: 'Text', text: /^ ready-for-agent $/ }))).toBeDefined()
-    expect((await ui.find({ type: 'Text', text: '2 days ago' }))).toBeDefined()
-    expect((await ui.find({ type: 'Text', text: '1 week ago' }))).toBeDefined()
+    const number = await ui.find({ type: 'Text', text: '#40' })
+    expect(number?.props.color).toBe(AMBER)
+    expect(number?.props.bold).toBe(true)
+    const title = await ui.find({ type: 'Text', text: 'Crash when the config file is empty' })
+    expect(title?.props.bold).toBe(true)
+    expect((await ui.find({ type: 'Text', text: chipText(surface, 'ready-for-agent') }))).toBeDefined()
+    expect((await ui.find({ type: 'Text', text: /^2d$/ }))).toBeDefined()
+    expect((await ui.find({ type: 'Text', text: /^8d$/ }))).toBeDefined()
     expect((await ui.find({ type: 'Text', text: /^new$/ }))).toBeUndefined()
+    const cards = (await ui.findAll({ type: 'Box' })).filter(
+      box => box.props.borderStyle === 'round' && box.props.borderColor === GREY,
+    )
+    expect(cards).toHaveLength(3)
     await ui.unmount()
   }
+})
+
+test('separators never wrap: one fixed rule clipped by a one-row box, at any width', async ($, on) => {
+  await setup($, on, newWorld())
+  const seen = new Set<string>()
+  for (const surface of SURFACES)
+    for (const bodyColumns of [10, 70, 200]) {
+      const ui = await $.ui.mount({ ...PANE, surface, props: { ...PANE.props, bodyColumns } })
+      const rules = await ui.findAll({ type: 'Text', text: /─/ })
+      expect(rules.length).toBeGreaterThan(0)
+      for (const rule of rules) {
+        expect(rule.props.wrap).toBe('clip')
+        seen.add(rule.text)
+      }
+      const clips = (await ui.findAll({ type: 'Box' })).filter(
+        box => box.props.height === 1 && box.props.overflow === 'hidden',
+      )
+      expect(clips).toHaveLength(rules.length)
+      await ui.unmount()
+    }
+  expect(seen.size).toBe(1)
+})
+
+test('row chips: half-block caps on the terminal, a round colored box on Desktop', async ($, on) => {
+  await setup($, on, newWorld())
+  const terminal = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const left = await terminal.findAll({ type: 'Text', text: '▐' })
+  const right = await terminal.findAll({ type: 'Text', text: '▌' })
+  expect(left.map(one => one.props.color)).toContain('#1f1f1f')
+  expect(right.map(one => one.props.color)).toContain('#1f1f1f')
+  expect((await leaf(terminal, ' bug '))?.props.backgroundColor).toBe('#1f1f1f')
+  await terminal.unmount()
+
+  const desktop = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await desktop.find({ type: 'Text', text: '▐' })).toBeUndefined()
+  const box = (await desktop.findAll({ type: 'Box' })).find(one => one.props.backgroundColor === '#1f1f1f')
+  expect(box?.props.borderStyle).toBe('round')
+  expect(box?.props.borderColor).toBe('#1f1f1f')
+  await desktop.unmount()
 })
 
 test('only the terminal list scrolls on its own: other surfaces get no overflowY', async ($, on) => {
@@ -147,8 +203,8 @@ test('chip text is black or white by contrast with the label color', async ($, o
   await setup($, on, newWorld())
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect((await ui.find({ type: 'Text', text: /^ bug $/ }))?.props.color).toBe('#ffffff')
-    expect((await ui.find({ type: 'Text', text: /^ enhancement $/ }))?.props.color).toBe('#000000')
+    expect((await leaf(ui, chipText(surface, 'bug')))?.props.color).toBe('#ffffff')
+    expect((await leaf(ui, chipText(surface, 'enhancement')))?.props.color).toBe('#000000')
     await ui.unmount()
   }
 })
@@ -157,12 +213,12 @@ test('a scoped label renders as two joined parts', async ($, on) => {
   await setup($, on, newWorld())
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    const scope = await ui.find({ type: 'Text', text: /^ weight $/ })
-    const value = await ui.find({ type: 'Text', text: /^ 2 $/ })
-    expect(scope?.props.backgroundColor).toBe('#6699cc')
-    expect(value?.props.backgroundColor).toBeDefined()
-    expect(value?.props.backgroundColor).not.toBe('#6699cc')
-    expect(await ui.find({ type: 'Text', text: /^ weight::2 $/ })).toBeUndefined()
+    const scope = await leaf(ui, chipText(surface, 'weight'))
+    const value = await leaf(ui, chipText(surface, '2'))
+    // Desktop: the chip's Box already paints the scope's tone
+    expect(scope?.props.backgroundColor).toBe(surface === 'terminal' ? '#6699cc' : undefined)
+    expect(value?.props.backgroundColor).toBe('#b3cce6')
+    expect(await leaf(ui, chipText(surface, 'weight::2'))).toBeUndefined()
     await ui.unmount()
   }
 })
@@ -172,13 +228,19 @@ test('filter chips count per label, filter the rows, and say when none match', a
   const { clock } = await setup($, on, world)
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await ui.find({ type: 'Text', text: '[all 3]' }), '[all 3]').toBeDefined()
-    expect(await ui.find({ type: 'Text', text: '[enhancement 1]' }), '[enhancement 1]').toBeDefined()
-    expect(await ui.find({ type: 'Text', text: '[bug 1]' }), '[bug 1]').toBeDefined()
+    expect((await ui.find({ type: 'Text', text: /^ all 3 $/ }))?.props.inverse, ' all 3 ').toBe(true)
+    expect((await ui.find({ type: 'Text', text: /^enhancement 1$/ }))?.props.dimColor, 'enhancement 1').toBe(true)
+    expect((await ui.find({ type: 'Text', text: /^bug 1$/ }))?.props.dimColor, 'bug 1').toBe(true)
+    const dots = await ui.findAll({ type: 'Text', text: '● ' })
+    expect(dots.map(one => one.props.color)).toContain('#1f1f1f')
 
     await ui.press({ key: 'label:enhancement' })
     expect(await ui.find({ type: 'Text', text: '#37' }), '#37').toBeDefined()
     expect(await ui.find({ type: 'Text', text: '#40' })).toBeUndefined()
+    // the active filter is the filled chip, in a Button on Desktop too, so padded on both
+    const active = await leaf(ui, ' enhancement 1 ')
+    expect(active?.props.backgroundColor).toBe('#f0f0a0')
+    expect(await ui.find({ type: 'Text', text: /^all 3$/ }), 'all 3').toBeDefined()
 
     await ui.press({ key: 'filter-all' })
     expect(await ui.find({ type: 'Text', text: '#40' })).toBeDefined()
@@ -195,7 +257,7 @@ test('filter chips count per label, filter the rows, and say when none match', a
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect(await ui.find({ type: 'Text', text: 'No open issues with this label.' }), 'No open issues with this label.').toBeDefined()
-    expect(await ui.find({ type: 'Text', text: '[bug 0]' }), '[bug 0]').toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^ bug 0 $/ }), ' bug 0 ').toBeDefined()
     await ui.unmount()
   }
 })

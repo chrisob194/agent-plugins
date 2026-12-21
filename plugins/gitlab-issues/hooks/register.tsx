@@ -9,6 +9,7 @@ const NEW_ROW = '#1c1a14'
 const GREY = '#888888'
 const TRIAGE = ['needs-triage', 'ready-for-agent', 'ready-for-human']
 const STALE_MS = 60_000
+const RULE_WIDTH = 400 // wider than any pane
 
 const EMPTY: Snapshot = {
   project: '',
@@ -134,6 +135,18 @@ const ago = (ms: number) => {
   if (days < 30) return plural(Math.floor(days / 7), 'week')
   if (days < 365) return plural(Math.floor(days / 30), 'month')
   return plural(Math.floor(days / 365), 'year')
+}
+
+// A row's compact age: 5m, 3h, 2d, 3mo, 1y.
+const age = (ms: number) => {
+  const minutes = Math.floor(ms / 60_000)
+  if (minutes < 1) return 'now'
+  if (minutes < 60) return `${minutes}m`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours}h`
+  const days = Math.floor(hours / 24)
+  if (days < 30) return `${days}d`
+  return days < 365 ? `${Math.floor(days / 30)}mo` : `${Math.floor(days / 365)}y`
 }
 
 const colorOf = (labels: Label[], name: string) => {
@@ -280,29 +293,46 @@ export const register: Register = (on, options) => {
     const selected = await read($, filter)
     const nextAt = await read($, nextCheckAt)
     const now = await $.clock.now()
-    const columns = Math.max(10, e.props.bodyColumns)
-    const rule = <Text dimColor>{'─'.repeat(columns - 1)}</Text>
+    const isTerminal = e.surface === 'terminal'
+    // A rule that never wraps: a line wider than any pane, clipped by its one-row box.
+    const rule = (
+      <Box height={1} overflow="hidden">
+        <Box width={RULE_WIDTH} flexShrink={0}>
+          <Text dimColor wrap="clip">
+            {'─'.repeat(RULE_WIDTH)}
+          </Text>
+        </Box>
+      </Box>
+    )
 
+    // The one chip, for rows and filters; a scoped label a::b gets two tones.
+    // Text only, so it fits in a Button (Desktop refuses a Box there).
+    // framed: on Desktop a row chip sits in a colored Box that already paints the first tone.
+    const chipText = (name: string, count?: number, framed = false) => {
+      const color = colorOf(snap.labels, name)
+      const suffix = count === undefined ? '' : ` ${count}`
+      const cut = name.lastIndexOf('::')
+      const parts: [string, string][] =
+        cut < 0 ? [[name + suffix, color]] : [[name.slice(0, cut), color], [name.slice(cut + 2) + suffix, lighter(color)]]
+      return (
+        <Text>
+          {isTerminal && <Text color={color}>▐</Text>}
+          {parts.map(([text, bg], i) => (
+            <Text backgroundColor={framed && i === 0 ? undefined : bg} color={ink(bg)} bold size="footnote">
+              {framed ? text : ` ${text} `}
+            </Text>
+          ))}
+          {isTerminal && <Text color={parts[parts.length - 1]![1]}>▌</Text>}
+        </Text>
+      )
+    }
     const chip = (name: string) => {
       const color = colorOf(snap.labels, name)
-      const cut = name.lastIndexOf('::')
-      if (cut < 0)
-        return (
-          <Box flexShrink={0}>
-            <Text backgroundColor={color} color={ink(color)} bold size="footnote">
-              {` ${name} `}
-            </Text>
-          </Box>
-        )
-      const soft = lighter(color)
-      return (
-        <Box flexShrink={0}>
-          <Text backgroundColor={color} color={ink(color)} bold size="footnote">
-            {` ${name.slice(0, cut)} `}
-          </Text>
-          <Text backgroundColor={soft} color={ink(soft)} bold size="footnote">
-            {` ${name.slice(cut + 2)} `}
-          </Text>
+      return isTerminal ? (
+        <Box flexShrink={0}>{chipText(name)}</Box>
+      ) : (
+        <Box flexShrink={0} paddingX="xs" paddingY={0} borderStyle="round" borderColor={color} backgroundColor={color}>
+          {chipText(name, undefined, true)}
         </Box>
       )
     }
@@ -341,31 +371,46 @@ export const register: Register = (on, options) => {
     if (selected !== null && !counts.has(selected)) counts.set(selected, 0)
     const filters = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     const shown = selected === null ? issues : issues.filter(one => one.labels.includes(selected))
-    const numberWidth = Math.max(...issues.map(one => String(one.iid).length + 1), 2)
 
     const filterBar = (
       <Box flexWrap="wrap" columnGap={1}>
         <Button key="filter-all" plain onPress={() => update($, filter, () => null)}>
-          <Text inverse={selected === null}>{`[all ${issues.length}]`}</Text>
+          {selected === null ? (
+            <Text inverse bold>{` all ${issues.length} `}</Text>
+          ) : (
+            <Text dimColor>{`all ${issues.length}`}</Text>
+          )}
         </Button>
         {filters.map(([name, count]) => (
           <Button key={`label:${name}`} plain onPress={() => update($, filter, () => name)}>
-            <Text inverse={selected === name}>{`[${name} ${count}]`}</Text>
+            {selected === name ? (
+              chipText(name, count)
+            ) : (
+              <Text>
+                <Text color={colorOf(snap.labels, name)}>● </Text>
+                <Text dimColor>{`${name} ${count}`}</Text>
+              </Text>
+            )}
           </Button>
         ))}
       </Box>
     )
 
-    const row = (one: Issue) => {
+    const card = (one: Issue) => {
       const isNew = snap.newIids.includes(one.iid)
       return (
-        <Box flexDirection="column" backgroundColor={isNew ? NEW_ROW : undefined}>
-          <Box gap={2}>
-            <Box width={numberWidth + 1} justifyContent="flex-end">
-              <Text dimColor>{`#${one.iid}`}</Text>
-            </Box>
+        <Box
+          flexDirection="column"
+          borderStyle="round"
+          borderColor={GREY}
+          borderDimColor
+          paddingX={1}
+          backgroundColor={isNew ? NEW_ROW : undefined}
+        >
+          <Box gap={1}>
+            <Text color={AMBER} bold>{`#${one.iid}`}</Text>
             <Box flexGrow={1} flexShrink={1}>
-              <Text wrap="wrap">{one.title}</Text>
+              <Text bold wrap="wrap">{one.title}</Text>
             </Box>
             {isNew && (
               <Text color={AMBER} dimColor>
@@ -373,15 +418,14 @@ export const register: Register = (on, options) => {
               </Text>
             )}
           </Box>
-          <Box paddingLeft={numberWidth + 3} flexWrap="wrap" justifyContent="space-between" columnGap={2}>
+          <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>
             <Box flexWrap="wrap" columnGap={1} flexShrink={1}>
               {one.labels.map(chip)}
             </Box>
             <Box flexShrink={0}>
-              <Text dimColor>{ago(now - Date.parse(one.updatedAt))}</Text>
+              <Text dimColor>{age(now - Date.parse(one.updatedAt))}</Text>
             </Box>
           </Box>
-          {rule}
         </Box>
       )
     }
@@ -389,7 +433,6 @@ export const register: Register = (on, options) => {
     return frame(
       <Box flexDirection="column">
         {filterBar}
-        {rule}
         {/* other surfaces scroll the whole tree, and Desktop's older engine refuses the prop */}
         <Box flexDirection="column" overflowY={e.surface === 'terminal' ? 'scroll' : undefined}>
           {shown.length === 0 ? (
@@ -397,7 +440,7 @@ export const register: Register = (on, options) => {
               {selected === null ? 'No open issues.' : 'No open issues with this label.'}
             </Text>
           ) : (
-            shown.map(row)
+            shown.map(card)
           )}
         </Box>
       </Box>,
