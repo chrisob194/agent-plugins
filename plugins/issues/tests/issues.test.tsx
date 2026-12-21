@@ -17,6 +17,11 @@ const REMOTE = {
   gitlab: 'https://gitlab.example.com/team/my-project.git',
 }
 const CLI = { github: 'gh', gitlab: 'glab' }
+// The branch glyph each surface draws: a Nerd Font one on the terminal only.
+const GLYPH = { terminal: '\ue0a0', desktop: '⎇' }
+// The indicator's whole text on a surface, e.g. onBranch('terminal', 'main [⇣3]').
+const onBranch = (surface: (typeof SURFACES)[number], rest: string) => `on ${GLYPH[surface]} ${rest}`
+const exactly = (text: string) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)
 
 // A row chip's text: padded on the terminal, bare on Desktop where its Box paints the color.
 const chipText = (surface: string, text: string) => (surface === 'terminal' ? ` ${text} ` : text)
@@ -94,9 +99,36 @@ const asGithub = (one: Fixture) => ({
 })
 const colorOfFixture = (name: string) => LABELS.find(one => one.name === name)?.color ?? '#000000'
 
+// The local clone as git answers it.
+type Git = {
+  // false outside a git repo
+  repo: boolean
+  branch: string
+  // tracked changes in the working tree
+  dirty: boolean
+  // untracked files, which only a status without --untracked-files=no shows
+  untracked: boolean
+  // the local default branch against the remote-tracking one, as last fetched
+  ahead: number
+  behind: number
+  // commits on the remote's default branch that the next fetch brings
+  unfetched: number
+  // the default branch is checked out in another worktree
+  elsewhere: boolean
+  // stderr of a refused git switch, when set
+  switchFails?: string
+}
+
 type World = {
   // the remote `git remote -v` answers; null when the folder has none
   remote: string | null
+  // the default branch the tracker answers
+  defaultBranch: string
+  git: Git
+  // every git argv run but `git remote -v`, without the leading git
+  gitCalls: string[][]
+  // git calls and commands run, in order: 'git fetch origin', '/clear'
+  log: string[]
   // the merged settings' pluginConfigs
   pluginConfigs: Record<string, unknown>
   issues: Fixture[]
@@ -121,6 +153,58 @@ const failed = (stderr: string, exitCode = 1) => ({
   value: { exitCode, stdout: '', stderr, isStdoutTruncated: false, isStderrTruncated: false },
 })
 
+const NOT_A_REPO = 'fatal: not a git repository (or any of the parent directories): .git'
+
+// git as the clone in world.git answers it, for the commands the mod runs.
+const git = (world: World, args: string[]) => {
+  const g = world.git
+  const def = world.defaultBranch
+  const said = args.join(' ')
+  if (said === 'remote -v') {
+    if (!g.repo) return failed(NOT_A_REPO, 128)
+    if (world.remote === null) return ok('')
+    return ok(`origin\t${world.remote} (fetch)\norigin\t${world.remote} (push)\n`)
+  }
+  world.gitCalls.push(args)
+  world.log.push(`git ${said}`)
+  if (!g.repo) return failed(NOT_A_REPO, 128)
+  const diverged = g.ahead > 0 && g.behind > 0
+  switch (said) {
+    case 'rev-parse --abbrev-ref HEAD':
+      return ok(`${g.branch}\n`)
+    case 'status --porcelain --untracked-files=no':
+      return ok(g.dirty ? ' M hooks/register.tsx\n' : '')
+    case `rev-list --left-right --count ${def}...origin/${def}`:
+      return ok(`${g.ahead}\t${g.behind}\n`)
+    case 'fetch origin':
+      g.behind += g.unfetched
+      g.unfetched = 0
+      return ok('')
+    case `fetch origin ${def}:${def}`:
+      if (g.branch === def || g.elsewhere)
+        return failed(`fatal: refusing to fetch into branch 'refs/heads/${def}' checked out at '/repo'`, 128)
+      if (diverged) return failed(` ! [rejected]        ${def}     -> ${def}  (non-fast-forward)`)
+      g.behind = 0
+      return ok('')
+    case `merge --ff-only origin/${def}`:
+      if (diverged) return failed('fatal: Not possible to fast-forward, aborting.', 128)
+      g.behind = 0
+      return ok('')
+    case `switch ${def}`:
+      if (g.elsewhere) return failed(`fatal: '${def}' is already used by worktree at '/repo-main'`, 128)
+      if (g.switchFails !== undefined) return failed(g.switchFails, 128)
+      g.branch = def
+      return ok('')
+    case 'worktree list --porcelain':
+      return ok(
+        `worktree /repo\nHEAD 1111111\nbranch refs/heads/${g.branch}\n\n` +
+          (g.elsewhere ? `worktree /repo-main\nHEAD 2222222\nbranch refs/heads/${def}\n\n` : ''),
+      )
+  }
+  expect(said, 'a git command the mock knows').toBe('')
+  return failed('unknown')
+}
+
 const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
   const clock = mock.clock(on, { now: NOW })
   const toolIds: string[] = []
@@ -134,6 +218,7 @@ const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
     // a throwing hook is skipped, the call goes unanswered, so $.command.run rejects
     if (e.command === world.failing) throw new Error(`${e.command} broke`)
     runs.push(`/${e.command} ${e.args}`.trim())
+    world.log.push(`/${e.command} ${e.args}`.trim())
     return { text: '' }
   })
   on('session.info', () => ({ value: { state: { status: world.status } } as SessionInfo }))
@@ -151,11 +236,7 @@ const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
   on('process.run', async (_, e) => {
     const argv = e.argv.map(String)
     const [cli, noun] = argv
-    if (cli === 'git') {
-      expect(argv).toEqual(['git', 'remote', '-v'])
-      if (world.remote === null) return ok('')
-      return ok(`origin\t${world.remote} (fetch)\norigin\t${world.remote} (push)\n`)
-    }
+    if (cli === 'git') return git(world, argv.slice(1))
     expect(['gh', 'glab']).toContain(cli)
     world.calls.push(argv)
     if (world.failure === 'missing') return { deny: `spawn ${cli} ENOENT` }
@@ -169,11 +250,11 @@ const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
     if (cli === 'gh') {
       if (noun === 'issue') return ok(world.issues.map(asGithub))
       if (noun === 'label') return ok(LABELS.map(one => ({ name: one.name, color: one.color.slice(1) })))
-      return ok({ name: 'my-project' })
+      return ok({ name: 'my-project', defaultBranchRef: { name: world.defaultBranch } })
     }
     if (isIssues) return ok(world.issues.map(asGitlab))
     if (String(argv[2]).includes('/labels')) return ok(LABELS)
-    return ok({ name: 'my-project' })
+    return ok({ name: 'my-project', default_branch: world.defaultBranch })
   })
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
@@ -185,6 +266,10 @@ const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
 const SKILLS = ['mattpocock-skills:triage', 'mattpocock-skills:implement', 'mattpocock-skills:wayfinder']
 const newWorld = (tracker: Tracker = 'gitlab'): World => ({
   remote: REMOTE[tracker],
+  defaultBranch: 'main',
+  git: { repo: true, branch: 'main', dirty: false, untracked: false, ahead: 0, behind: 0, unfetched: 0, elsewhere: false },
+  gitCalls: [],
+  log: [],
   pluginConfigs: {},
   issues: [...ISSUES],
   issueCalls: 0,
@@ -233,7 +318,7 @@ test('github: issues come from gh issue list (no pull requests), never gh api', 
   await setup($, on, world)
   expect(world.calls).toContainEqual(['gh', 'issue', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title,labels,updatedAt'])
   expect(world.calls).toContainEqual(['gh', 'label', 'list', '--limit', '100', '--json', 'name,color'])
-  expect(world.calls).toContainEqual(['gh', 'repo', 'view', '--json', 'name'])
+  expect(world.calls).toContainEqual(['gh', 'repo', 'view', '--json', 'name,defaultBranchRef'])
   expect(world.calls.filter(argv => argv[1] === 'api')).toEqual([])
 })
 
@@ -467,7 +552,7 @@ test('custom triage labels drive the summary row and the action buttons', async 
     const buttons = (await pane.findAll({ type: 'Button' })).filter(one => String(one.key).startsWith('action:'))
     expect(buttons.map(one => one.key)).toEqual(['action:41', 'action:42', 'action:43'])
     await pane.press({ key: 'action:41' })
-    expect(await pane.find({ type: 'Text', text: 'Clear this session and run /implement #41?' })).toBeDefined()
+    expect(await pane.find({ type: 'Text', text: 'Pull main, clear this session and run /implement #41?' })).toBeDefined()
     await pane.press({ key: 'cancel:41' })
     await pane.unmount()
   }
@@ -683,9 +768,9 @@ test('the action asks in the card; Cancel closes it and runs nothing', async ($,
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
     await ui.press({ key: 'action:35' })
-    expect(await ui.find({ type: 'Text', text: 'Clear this session and run /triage #35?' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Pull main, clear this session and run /triage #35?' })).toBeDefined()
     await ui.press({ key: 'cancel:35' })
-    expect(await ui.find({ type: 'Text', text: /Clear this session/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /clear this session/ })).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: '▶ Triage' })).toBeDefined()
     await ui.unmount()
   }
@@ -696,11 +781,11 @@ test('Clear and run clears the session, then runs the skill on the issue', async
   const { runs, toasts } = await setup($, on, newWorld())
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.press({ key: 'action:40' })
-  expect(await ui.find({ type: 'Text', text: 'Clear this session and run /implement #40?' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Pull main, clear this session and run /implement #40?' })).toBeDefined()
   await ui.press({ key: 'run:40' })
   expect(runs).toEqual(['/clear', '/mattpocock-skills:implement #40'])
   expect(toasts).toEqual([])
-  expect(await ui.find({ type: 'Text', text: /Clear this session/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /clear this session/ })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -729,3 +814,286 @@ test('a failing command shows its error as a toast', async ($, on) => {
   expect(toasts[0]).toMatch(/^\/implement #40 failed: ./)
   await ui.unmount()
 })
+
+// Branch state, Drift, Pull and Alignment (#16).
+
+const fetches = (world: World) => world.gitCalls.filter(args => args[0] === 'fetch')
+
+for (const tracker of TRACKERS)
+  test(`${tracker}: the default branch comes from the tracker and the indicator shows it`, async ($, on) => {
+    const world = newWorld(tracker)
+    world.defaultBranch = 'trunk'
+    world.git.branch = 'trunk'
+    await setup($, on, world)
+    expect(world.gitCalls).toContainEqual(['rev-list', '--left-right', '--count', 'trunk...origin/trunk'])
+    for (const surface of SURFACES)
+      for (const mount of [PANE, BAND]) {
+        const ui = await $.ui.mount({ ...mount, surface })
+        expect(await ui.find({ type: 'Text', text: exactly(onBranch(surface, 'trunk')) }), `${mount.component} ${surface}`).toBeDefined()
+        await ui.unmount()
+      }
+  })
+
+const INDICATOR: readonly (readonly [string, Partial<Git>, string])[] = [
+  ['on the default branch and aligned', {}, 'main'],
+  ['on the default branch and behind', { behind: 3 }, 'main [⇣3]'],
+  ['on the default branch and ahead', { ahead: 2 }, 'main [⇡2]'],
+  ['on the default branch, diverged', { ahead: 1, behind: 2 }, 'main [⇕⇡1⇣2]'],
+  ['on the default branch with tracked changes, behind', { dirty: true, behind: 3 }, 'main [!⇣3]'],
+  ['on another branch with tracked changes, default behind', { branch: 'feat/x', dirty: true, behind: 3 }, 'feat/x [!] · main ⇣3'],
+  ['on another branch, all clean', { branch: 'feat/x' }, 'feat/x'],
+  ['with untracked files only (shown as clean)', { untracked: true }, 'main'],
+]
+
+for (const [name, git, shown] of INDICATOR)
+  test(`indicator ${name}: on ${shown}`, async ($, on) => {
+    const world = newWorld()
+    world.git = { ...world.git, ...git }
+    await setup($, on, world)
+    for (const surface of SURFACES)
+      for (const mount of [PANE, BAND]) {
+        const ui = await $.ui.mount({ ...mount, surface })
+        expect(await ui.find({ type: 'Text', text: exactly(onBranch(surface, shown)) }), `${mount.component} ${surface}`).toBeDefined()
+        await ui.unmount()
+      }
+  })
+
+test('the indicator paints the branch purple, changes red and a clean state green', async ($, on) => {
+  const world = newWorld()
+  world.git.dirty = true
+  const { clock } = await setup($, on, world)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect((await leaf(ui, `${GLYPH[surface]} main`))?.props.color).toBe('#c792ea')
+    expect((await ui.findAll({ type: 'Text', text: exactly(' [!]') })).at(-1)?.props.color).toBe('#f07178')
+    await ui.unmount()
+  }
+  world.git.dirty = false
+  await $.tool.call({ tool: 'Bash', command: 'git commit -am wip' })
+  await clock.settle()
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect((await leaf(ui, `${GLYPH[surface]} main`))?.props.color).toBe('#c3e88d')
+    await ui.unmount()
+  }
+})
+
+for (const [name, change] of [
+  ['outside a git repo', (world: World) => (world.git.repo = false)],
+  ['without a remote', (world: World) => (world.remote = null)],
+] as const)
+  test(`the indicator and the Pull button are hidden ${name}`, async ($, on) => {
+    const world = newWorld()
+    change(world)
+    await setup($, on, world)
+    for (const surface of SURFACES)
+      for (const mount of [PANE, BAND]) {
+        const ui = await $.ui.mount({ ...mount, surface })
+        expect(await ui.find({ type: 'Text', text: /^on / }), `${mount.component} ${surface}`).toBeUndefined()
+        expect(await ui.find({ key: 'pull' })).toBeUndefined()
+        await ui.unmount()
+      }
+  })
+
+test('after the agent runs git switch the indicator follows, without a fetch or an issue refetch', async ($, on) => {
+  const world = newWorld()
+  const { clock } = await setup($, on, world)
+  world.gitCalls = []
+  world.git.branch = 'feat/x'
+  await $.tool.call({ tool: 'Bash', command: 'git switch -c feat/x' })
+  await clock.settle()
+  expect(world.issueCalls).toBe(1)
+  expect(fetches(world)).toEqual([])
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ type: 'Text', text: exactly(onBranch(surface, 'feat/x')) })).toBeDefined()
+    await ui.unmount()
+  }
+})
+
+test('only state-changing git commands recompute the branch state', async ($, on) => {
+  const world = newWorld()
+  const { clock } = await setup($, on, world)
+  for (const command of ['git status', 'git log --oneline', 'git diff', 'ls', 'git branch -a']) {
+    world.gitCalls = []
+    await $.tool.call({ tool: 'Bash', command })
+    await clock.settle()
+    expect(world.gitCalls, command).toEqual([])
+  }
+  for (const command of [
+    'git switch main',
+    'git checkout -b feat/y',
+    'git pull',
+    'git merge feat/x',
+    'git commit -m "x"',
+    'git push origin main',
+    'git stash push -m tag',
+    'git reset --hard HEAD~1',
+    'cd sub && git -C .. switch main',
+  ]) {
+    world.gitCalls = []
+    await $.tool.call({ tool: 'Bash', command })
+    await clock.settle()
+    expect(world.gitCalls, command).toContainEqual(['rev-parse', '--abbrev-ref', 'HEAD'])
+  }
+})
+
+test('refreshes never fetch: session start, timed, on prompt, after an issue command', { options: { refreshMinutes: 2 } }, async ($, on) => {
+  const world = newWorld()
+  world.git.unfetched = 4
+  const { clock } = await setup($, on, world)
+  await clock.advance(2 * 60_000)
+  await clock.settle()
+  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
+  await $.tool.call({ tool: 'Bash', command: 'glab issue list' })
+  await clock.settle()
+  expect(world.issueCalls).toBeGreaterThan(2)
+  expect(world.gitCalls.length).toBeGreaterThan(0)
+  expect(fetches(world)).toEqual([])
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: exactly(onBranch('terminal', 'main')) })).toBeDefined()
+  await ui.unmount()
+})
+
+test('Pull on the default branch fetches and fast-forwards it', async ($, on) => {
+  const world = newWorld()
+  world.git.unfetched = 3
+  const { clock, toasts } = await setup($, on, world)
+  world.gitCalls = []
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ key: 'pull' }), surface).toBeDefined()
+    await ui.unmount()
+  }
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'pull' })
+  await clock.settle()
+  expect(world.gitCalls).toContainEqual(['fetch', 'origin'])
+  expect(world.gitCalls).toContainEqual(['merge', '--ff-only', 'origin/main'])
+  expect(world.git.behind).toBe(0)
+  expect(toasts).toEqual(['Pulled main from origin.'])
+  expect(await ui.find({ type: 'Text', text: exactly(onBranch('terminal', 'main')) })).toBeDefined()
+  await ui.unmount()
+})
+
+test('Pull on another branch fast-forwards the default branch without switching', async ($, on) => {
+  const world = newWorld()
+  world.git.branch = 'feat/x'
+  world.git.unfetched = 2
+  const { clock, toasts } = await setup($, on, world)
+  world.gitCalls = []
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'pull' })
+  await clock.settle()
+  expect(world.gitCalls).toContainEqual(['fetch', 'origin', 'main:main'])
+  expect(world.gitCalls.filter(args => args[0] === 'switch' || args[0] === 'merge')).toEqual([])
+  expect(world.git.branch).toBe('feat/x')
+  expect(world.git.behind).toBe(0)
+  expect(toasts).toEqual(['Pulled main from origin.'])
+  expect(await ui.find({ type: 'Text', text: exactly(onBranch('terminal', 'feat/x')) })).toBeDefined()
+  await ui.unmount()
+})
+
+const PULL_REFUSED: readonly (readonly [string, Partial<Git>, string])[] = [
+  ['the default branch has diverged', { ahead: 1, behind: 2 }, 'main has diverged from origin/main: nothing pulled.'],
+  [
+    'the default branch is checked out in another worktree',
+    { branch: 'feat/x', elsewhere: true, unfetched: 2 },
+    'main is checked out in another worktree: nothing pulled.',
+  ],
+]
+
+for (const [name, git, toast] of PULL_REFUSED)
+  test(`Pull changes nothing when ${name}`, async ($, on) => {
+    const world = newWorld()
+    world.git = { ...world.git, ...git }
+    const { clock, toasts } = await setup($, on, world)
+    world.gitCalls = []
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await ui.press({ key: 'pull' })
+    await clock.settle()
+    expect(toasts).toEqual([toast])
+    expect(world.gitCalls.filter(args => args[0] === 'merge' || args.length === 3 && args[0] === 'fetch')).toEqual([])
+    await ui.unmount()
+  })
+
+test('the confirm row names the switch and the pull when another branch is checked out', async ($, on) => {
+  const world = newWorld()
+  world.git.branch = 'feat/x'
+  await setup($, on, world)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'action:40' })
+    expect(await ui.find({ type: 'Text', text: 'Switch to main, pull, clear this session and run /implement #40?' })).toBeDefined()
+    await ui.press({ key: 'cancel:40' })
+    await ui.unmount()
+  }
+})
+
+test('an Action on a clean tree switches to the default branch and fast-forwards it, then clears and runs', async ($, on) => {
+  const world = newWorld()
+  world.git.branch = 'feat/x'
+  world.git.unfetched = 2
+  const { runs, toasts } = await setup($, on, world)
+  world.log = []
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'action:40' })
+  await ui.press({ key: 'run:40' })
+  expect(toasts).toEqual([])
+  expect(runs).toEqual(['/clear', '/mattpocock-skills:implement #40'])
+  const at = (entry: string) => world.log.indexOf(entry)
+  expect(at('git fetch origin')).toBeGreaterThanOrEqual(0)
+  expect(at('git fetch origin')).toBeLessThan(at('git switch main'))
+  expect(at('git switch main')).toBeLessThan(at('git merge --ff-only origin/main'))
+  expect(at('git merge --ff-only origin/main')).toBeLessThan(at('/clear'))
+  expect(at('/clear')).toBeLessThan(at('/mattpocock-skills:implement #40'))
+  expect(world.git).toMatchObject({ branch: 'main', behind: 0 })
+  expect(await ui.find({ type: 'Text', text: exactly(onBranch('terminal', 'main')) })).toBeDefined()
+  await ui.unmount()
+})
+
+test('an Action with untracked files only still runs', async ($, on) => {
+  const world = newWorld()
+  world.git.untracked = true
+  const { runs, toasts } = await setup($, on, world)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'action:40' })
+  await ui.press({ key: 'run:40' })
+  expect(toasts).toEqual([])
+  expect(runs).toEqual(['/clear', '/mattpocock-skills:implement #40'])
+  await ui.unmount()
+})
+
+const ACTION_REFUSED: readonly (readonly [string, Partial<Git>, string])[] = [
+  ['tracked changes', { branch: 'feat/x', dirty: true }, 'Uncommitted changes on feat/x: commit or stash first.'],
+  ['a diverged default branch', { ahead: 1, behind: 2 }, 'main has diverged from origin/main: /implement #40 not run.'],
+  [
+    'the default branch in another worktree',
+    { branch: 'feat/x', elsewhere: true },
+    'main is checked out in another worktree: /implement #40 not run.',
+  ],
+  [
+    'an untracked file in the way of the switch',
+    { branch: 'feat/x', switchFails: 'error: The following untracked working tree files would be overwritten by checkout:\n\tnotes.md\nPlease move or remove them before you switch branches.\nAborting' },
+    'git switch main failed: error: The following untracked working tree files would be overwritten by checkout: notes.md Please move or remove them before you switch branches. Aborting. /implement #40 not run.',
+  ],
+]
+
+for (const [name, git, toast] of ACTION_REFUSED)
+  test(`an Action with ${name} is refused with a toast: no /clear, no skill`, async ($, on) => {
+    const world = newWorld()
+    world.git = { ...world.git, ...git }
+    const { runs, toasts } = await setup($, on, world)
+    const before = world.git.branch
+    world.gitCalls = []
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await ui.press({ key: 'action:40' })
+    await ui.press({ key: 'run:40' })
+    expect(toasts).toEqual([toast])
+    expect(runs).toEqual([])
+    expect(world.git.branch).toBe(before)
+    expect(world.gitCalls).toContainEqual(['fetch', 'origin'])
+    expect(world.gitCalls.filter(args => args[0] === 'merge')).toEqual([])
+    if (git.dirty || git.ahead) expect(world.gitCalls.filter(args => args[0] === 'switch')).toEqual([])
+    await ui.unmount()
+  })

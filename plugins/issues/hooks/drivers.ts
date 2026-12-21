@@ -5,7 +5,7 @@ import type { Issue, Label, Roles, TrackerName } from '../types'
 // A failure whose message is what the pane and the summary row show.
 export class Problem extends Error {}
 
-export type Fetched = { project: string; issues: Issue[]; labels: Label[] }
+export type Fetched = { project: string; defaultBranch: string; issues: Issue[]; labels: Label[] }
 
 // Runs a program in the session's folder, as $.process.run does: rejects when it cannot start or times out.
 export type Run = (argv: string[]) => Promise<{ exitCode: number; stdout: string; stderr: string }>
@@ -78,8 +78,10 @@ const gitlab: Driver = {
       glab(run, ['api', 'projects/:id/issues?state=opened&per_page=100']),
       glab(run, ['api', 'projects/:id/labels?per_page=100']),
     ])
+    const { name, default_branch } = project as { name: string; default_branch: string }
     return {
-      project: (project as { name: string }).name,
+      project: name,
+      defaultBranch: default_branch,
       issues: (issues as GitlabIssue[]).map(one => ({
         number: one.iid,
         title: one.title,
@@ -102,12 +104,14 @@ const github: Driver = {
     // gh issue list, unlike the REST issues endpoint, leaves pull requests out.
     // shortcut: only the first 100 open issues and labels, add paging when a repo outgrows it
     const [project, issues, labels] = await Promise.all([
-      gh(run, ['repo', 'view', '--json', 'name']),
+      gh(run, ['repo', 'view', '--json', 'name,defaultBranchRef']),
       gh(run, ['issue', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title,labels,updatedAt']),
       gh(run, ['label', 'list', '--limit', '100', '--json', 'name,color']),
     ])
+    const { name, defaultBranchRef } = project as { name: string; defaultBranchRef: { name: string } }
     return {
-      project: (project as { name: string }).name,
+      project: name,
+      defaultBranch: defaultBranchRef.name,
       issues: (issues as GithubIssue[]).map(one => ({
         number: one.number,
         title: one.title,
@@ -169,8 +173,10 @@ const hostOf = (url: string): string | undefined => {
   return /^(?:[^@/]+@)?([^/:]+):/.exec(url)?.[1]?.toLowerCase()
 }
 
-// origin's fetch URL, else the first remote's; undefined with none or outside git.
-const remoteHost = async (run: Run): Promise<string | undefined> => {
+export type Remote = { name: string; url: string }
+
+// The remote the tracker is detected from and git fetches: origin, else the first; undefined with none or outside git.
+export const remoteOf = async (run: Run): Promise<Remote | undefined> => {
   try {
     const ran = await run(['git', 'remote', '-v'])
     if (ran.exitCode !== 0) return undefined
@@ -178,11 +184,16 @@ const remoteHost = async (run: Run): Promise<string | undefined> => {
       .split('\n')
       .map(line => line.split(/\s+/))
       .filter(([name, url]) => name && url)
-    const origin = remotes.find(([name]) => name === 'origin') ?? remotes[0]
-    return origin && hostOf(origin[1]!)
+    const picked = remotes.find(([name]) => name === 'origin') ?? remotes[0]
+    return picked && { name: picked[0]!, url: picked[1]! }
   } catch {
     return undefined
   }
+}
+
+const remoteHost = async (run: Run): Promise<string | undefined> => {
+  const remote = await remoteOf(run)
+  return remote && hostOf(remote.url)
 }
 
 // auto: GitHub for a github.com remote, GitLab otherwise (GitLab may be self-hosted).
