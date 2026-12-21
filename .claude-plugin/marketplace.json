@@ -4,9 +4,9 @@
   "description": "Claude Code mods and plugins by chrisob194.",
   "plugins": [
     {
-      "name": "gitlab-issues",
-      "source": "./plugins/gitlab-issues",
-      "description": "Open GitLab issues with colored labels in a pane beside the chat."
+      "name": "issues",
+      "source": "./plugins/issues",
+      "description": "Open GitHub or GitLab issues with colored labels in a pane beside the chat."
     }
   ]
 }

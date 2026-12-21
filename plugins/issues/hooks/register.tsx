@@ -1,44 +1,49 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, RenderChildren } from 'claude-code'
+import type { EngineInterface, PluginOptions, Register, RenderChildren } from 'claude-code'
 
-import type { Issue, Label, Snapshot } from '../types'
+import type { Issue, Label, Roles, Snapshot } from '../types'
+import { DEFAULT_ROLES, Problem, resolveConfig, resolveDriver } from './drivers'
+import type { Config, Driver, Run } from './drivers'
 
-const PANE = 'gitlab-issues'
+const PANE = 'issues'
 const AMBER = '#f0b35a'
 const NEW_ROW = '#1c1a14'
 const GREY = '#888888'
-const TRIAGE = ['needs-triage', 'ready-for-agent', 'ready-for-human']
 const STALE_MS = 60_000
 const RULE_WIDTH = 400 // wider than any pane
+// The labels the summary row counts, in its order.
+const triageOf = (roles: Roles) => [roles.needsTriage, roles.readyForAgent, roles.readyForHuman]
 // The next skill for an issue, from the first of its labels found here.
-const ACTIONS = [
-  { label: 'needs-triage', button: 'Triage', command: 'mattpocock-skills:triage' },
-  { label: 'ready-for-agent', button: 'Implement', command: 'mattpocock-skills:implement' },
-  { label: 'wayfinder:map', button: 'Wayfind', command: 'mattpocock-skills:wayfinder' },
+const actionsOf = (roles: Roles) => [
+  { label: roles.needsTriage, button: 'Triage', command: 'mattpocock-skills:triage' },
+  { label: roles.readyForAgent, button: 'Implement', command: 'mattpocock-skills:implement' },
+  { label: roles.wayfinderMap, button: 'Wayfind', command: 'mattpocock-skills:wayfinder' },
 ]
-type Action = (typeof ACTIONS)[number]
-const slash = (action: Action, iid: number) => `/${action.command.split(':')[1]} #${iid}`
+type Action = ReturnType<typeof actionsOf>[number]
+const slash = (action: Action, number: number) => `/${action.command.split(':')[1]} #${number}`
 
 const EMPTY: Snapshot = {
   project: '',
   issues: null,
   labels: [],
-  newIids: [],
+  newNumbers: [],
   at: 0,
   trigger: '',
   error: null,
+  roles: DEFAULT_ROLES,
+  tracker: null,
 }
-const snapshot = atom({ plugin: 'gitlab-issues', key: 'snapshot' } as const, EMPTY, {
-  shape: 'snapshot-1',
+const snapshot = atom({ plugin: 'issues', key: 'snapshot' } as const, EMPTY, {
+  shape: 'snapshot-2',
 })
-const filter = atom({ plugin: 'gitlab-issues', key: 'filter' } as const, null)
-const nextCheckAt = atom({ plugin: 'gitlab-issues', key: 'nextCheckAt' } as const, 0)
-const detected = atom({ plugin: 'gitlab-issues', key: 'detected' } as const, [])
-const confirming = atom({ plugin: 'gitlab-issues', key: 'confirming' } as const, null)
+const filter = atom({ plugin: 'issues', key: 'filter' } as const, null)
+const nextCheckAt = atom({ plugin: 'issues', key: 'nextCheckAt' } as const, 0)
+const detected = atom({ plugin: 'issues', key: 'detected' } as const, [])
+const confirming = atom({ plugin: 'issues', key: 'confirming' } as const, null)
 
-const runAction = async ($: EngineInterface, action: Action, iid: number) => {
+const runAction = async ($: EngineInterface, action: Action, number: number) => {
   await update($, confirming, () => null)
-  const shown = slash(action, iid)
+  const shown = slash(action, number)
   // $.command.run would queue until idle (a turn, or a prompt waiting mid-turn): refuse instead.
   if ((await $.session.info()).state?.status !== 'idle') {
     await $.ui.toast(`Claude is working: run ${shown} again when the turn ends.`)
@@ -46,82 +51,61 @@ const runAction = async ($: EngineInterface, action: Action, iid: number) => {
   }
   try {
     await $.command.run({ command: 'clear' })
-    await $.command.run({ command: action.command, args: `#${iid}` })
+    await $.command.run({ command: action.command, args: `#${number}` })
   } catch (err) {
     await $.ui.toast(`${shown} failed: ${err instanceof Error ? err.message : String(err)}`)
   }
 }
 
-// A failure whose message is what the pane and the summary row show.
-class Problem extends Error {}
+// The options the module loaded with, under those read again at each refresh.
+let loaded: PluginOptions = {}
+// The driver of the last refresh, which recognizes the agent's issue commands.
+let current: Driver | undefined
 
-const explain = (stderr: string): string => {
-  if (/not a git repository|none of the git remotes|no git remote/i.test(stderr))
-    return 'No GitLab remote in this folder.'
-  if (/\b401\b|unauthori[sz]ed|not authenticated|not logged in|auth login/i.test(stderr))
-    return 'glab is not logged in: run glab auth login.'
-  const said = stderr
-    .split('\n')
-    .map(line => line.trim())
-    .filter(line => line !== '' && line !== 'ERROR')
-    .join(' ')
-  return `GitLab API error: ${said.slice(0, 160) || 'glab failed.'}`
-}
+// The drivers run their CLIs through this, never through $ itself.
+const runIn =
+  ($: EngineInterface): Run =>
+  argv =>
+    $.process.run(argv, { timeoutMs: 60_000 })
 
-const glab = async ($: EngineInterface, endpoint: string): Promise<unknown> => {
-  let ran
+// The options read again from the merged settings, so a change applies without a restart.
+const readConfig = async ($: EngineInterface): Promise<Config> => {
+  let pluginConfigs: unknown
   try {
-    ran = await $.process.run(['glab', 'api', endpoint], { timeoutMs: 60_000 })
-  } catch (err) {
-    // run rejects when glab cannot start, or is still running at the timeout
-    throw new Problem(
-      /time/i.test(String(err))
-        ? 'GitLab API error: glab did not answer in time.'
-        : 'glab is not installed (or not on PATH).',
-    )
-  }
-  if (ran.exitCode !== 0) throw new Problem(explain(ran.stderr || ran.stdout))
-  try {
-    return JSON.parse(ran.stdout)
+    pluginConfigs = await $.settings.read({ key: 'pluginConfigs' })
   } catch {
-    throw new Problem('GitLab API error: glab did not answer JSON.')
+    // unreadable settings: the options the module loaded with stand
   }
+  return resolveConfig(pluginConfigs, loaded)
 }
-
-type ApiIssue = { iid: number; title: string; labels: string[]; updated_at: string }
 
 const fetchOnce = async ($: EngineInterface, trigger: string) => {
   const at = await $.clock.now()
+  const { tracker, roles } = await readConfig($)
+  const run = runIn($)
+  const driver = await resolveDriver(tracker, run)
+  current = driver
   try {
-    // shortcut: only the first 100 open issues and labels, add paging when a project outgrows it
-    const [project, apiIssues, apiLabels] = await Promise.all([
-      glab($, 'projects/:id'),
-      glab($, 'projects/:id/issues?state=opened&per_page=100'),
-      glab($, 'projects/:id/labels?per_page=100'),
-    ])
-    const issues: Issue[] = (apiIssues as ApiIssue[]).map(one => ({
-      iid: one.iid,
-      title: one.title,
-      labels: one.labels,
-      updatedAt: one.updated_at,
-    }))
-    const labels: Label[] = (apiLabels as Label[]).map(({ name, color }) => ({ name, color }))
+    const { project, issues, labels } = await driver.fetch(run)
     await update($, snapshot, prev => {
-      const known = prev.issues && new Set(prev.issues.map(one => one.iid))
+      // another tracker's numbers are no baseline for "new"
+      const known = prev.issues && prev.tracker === driver.name && new Set(prev.issues.map(one => one.number))
       return {
-        project: (project as { name: string }).name,
+        project,
         issues,
         labels,
-        newIids: known ? issues.filter(one => !known.has(one.iid)).map(one => one.iid) : [],
+        newNumbers: known ? issues.filter(one => !known.has(one.number)).map(one => one.number) : [],
         at,
         trigger,
         error: null,
+        roles,
+        tracker: driver.name,
       }
     })
   } catch (err) {
-    const error = err instanceof Problem ? err.message : `GitLab API error: ${String(err)}`
+    const error = err instanceof Problem ? err.message : `${driver.cli} failed: ${String(err)}`
     // The last good list stays as the baseline for "new", but the pane shows the error.
-    await update($, snapshot, prev => ({ ...prev, at, trigger, error }))
+    await update($, snapshot, prev => ({ ...prev, at, trigger, error, roles }))
   }
 }
 
@@ -202,12 +186,13 @@ const refresh = async ($: EngineInterface, trigger: string) => {
 }
 
 export const register: Register = (on, options) => {
+  loaded = options
   const everyMs = Math.max(1, Number(options.refreshMinutes) || 10) * 60_000
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'issues',
-      description: 'Open or close the pane of open GitLab issues',
+      description: 'Open or close the pane of open issues',
     })
     const planNext = async () => {
       const now = await $.clock.now()
@@ -234,11 +219,12 @@ export const register: Register = (on, options) => {
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const ran = await next(e)
-    const hit = /\bglab\s+(issue(?:\s+[a-z]+)?|api)\b/.exec(e.command)
-    const isIssueCall = hit && (hit[1] !== 'api' || /\bissues\b/.test(e.command))
-    if (isIssueCall && ran.deny === undefined) {
-      await update($, detected, ids => [...ids, e.tool_use_id].slice(-50))
-      void refresh($, `after glab ${hit[1]}`)
+    if (ran.deny !== undefined) return ran
+    const driver = current ?? (await resolveDriver((await readConfig($)).tracker, runIn($)))
+    const trigger = driver.recognize(e.command)
+    if (trigger !== undefined) {
+      await update($, detected, seen => [...seen, { id: e.tool_use_id, cli: driver.cli }].slice(-50))
+      void refresh($, trigger)
     }
 
     return ran
@@ -256,14 +242,16 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     const row = await next(e)
-    if (e.props.tool !== 'Bash' || !(await read($, detected)).includes(e.props.tool_use_id)) return row
+    if (e.props.tool !== 'Bash') return row
+    const hit = (await read($, detected)).find(one => one.id === e.props.tool_use_id)
+    if (!hit) return row
     const { Box, Text } = $.ui.resolve(e)
 
     return (
       <Box flexDirection="column">
         {row}
         <Text color={AMBER} dimColor>
-          ⎿ issues: pane refreshed (glab command detected)
+          {`⎿ issues: pane refreshed (${hit.cli} command detected)`}
         </Text>
       </Box>
     )
@@ -290,7 +278,7 @@ export const register: Register = (on, options) => {
         </Box>
       )
     const issues = snap.issues
-    const triage = TRIAGE.flatMap(name => {
+    const triage = triageOf(snap.roles).flatMap(name => {
       const label = snap.labels.find(one => one.name === name)
       const count = issues.filter(one => one.labels.includes(name)).length
       return label || count > 0 ? [{ name, count, color: colorOf(snap.labels, name) }] : []
@@ -318,7 +306,7 @@ export const register: Register = (on, options) => {
     const selected = await read($, filter)
     const nextAt = await read($, nextCheckAt)
     const now = await $.clock.now()
-    const confirmingIid = await read($, confirming)
+    const confirmingNumber = await read($, confirming)
     const commands = new Set((await $.command.list()).map(one => one.name))
     const isTerminal = e.surface === 'terminal'
     // A rule that never wraps: a line wider than any pane, clipped by its one-row box.
@@ -392,6 +380,7 @@ export const register: Register = (on, options) => {
     if (snap.issues === null) return frame(<Text dimColor>Loading open issues…</Text>)
 
     const issues = snap.issues
+    const actions = actionsOf(snap.roles)
     const counts = new Map<string, number>()
     for (const one of issues)
       for (const name of one.labels) counts.set(name, (counts.get(name) ?? 0) + 1)
@@ -424,8 +413,8 @@ export const register: Register = (on, options) => {
     )
 
     const card = (one: Issue) => {
-      const isNew = snap.newIids.includes(one.iid)
-      const first = one.labels.map(name => ACTIONS.find(a => a.label === name)).find(a => a !== undefined)
+      const isNew = snap.newNumbers.includes(one.number)
+      const first = one.labels.map(name => actions.find(a => a.label === name)).find(a => a !== undefined)
       const action = first && commands.has(first.command) ? first : undefined
       return (
         <Box
@@ -437,7 +426,7 @@ export const register: Register = (on, options) => {
           backgroundColor={isNew ? NEW_ROW : undefined}
         >
           <Box gap={1}>
-            <Text color={AMBER} bold>{`#${one.iid}`}</Text>
+            <Text color={AMBER} bold>{`#${one.number}`}</Text>
             <Box flexGrow={1} flexShrink={1}>
               <Text bold wrap="wrap">{one.title}</Text>
             </Box>
@@ -446,19 +435,19 @@ export const register: Register = (on, options) => {
                 new
               </Text>
             )}
-            {action && confirmingIid !== one.iid && (
-              <Button key={`action:${one.iid}`} variant="primary" onPress={() => update($, confirming, () => one.iid)}>
+            {action && confirmingNumber !== one.number && (
+              <Button key={`action:${one.number}`} variant="primary" onPress={() => update($, confirming, () => one.number)}>
                 <Text>{`▶ ${action.button}`}</Text>
               </Button>
             )}
           </Box>
-          {action && confirmingIid === one.iid && (
+          {action && confirmingNumber === one.number && (
             <Box flexWrap="wrap" columnGap={1}>
-              <Text wrap="wrap">{`Clear this session and run ${slash(action, one.iid)}?`}</Text>
-              <Button key={`run:${one.iid}`} variant="primary" onPress={() => runAction($, action, one.iid)}>
+              <Text wrap="wrap">{`Clear this session and run ${slash(action, one.number)}?`}</Text>
+              <Button key={`run:${one.number}`} variant="primary" onPress={() => runAction($, action, one.number)}>
                 <Text>Clear and run</Text>
               </Button>
-              <Button key={`cancel:${one.iid}`} onPress={() => update($, confirming, () => null)}>
+              <Button key={`cancel:${one.number}`} onPress={() => update($, confirming, () => null)}>
                 <Text>Cancel</Text>
               </Button>
             </Box>
