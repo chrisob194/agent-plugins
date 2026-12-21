@@ -10,6 +10,13 @@ const GREY = '#888888'
 const TRIAGE = ['needs-triage', 'ready-for-agent', 'ready-for-human']
 const STALE_MS = 60_000
 const RULE_WIDTH = 400 // wider than any pane
+// The next skill for an issue, from the first of its labels found here.
+const ACTIONS = [
+  { label: 'needs-triage', button: 'Triage', command: 'mattpocock-skills:triage' },
+  { label: 'ready-for-agent', button: 'Implement', command: 'mattpocock-skills:implement' },
+  { label: 'wayfinder:map', button: 'Wayfind', command: 'mattpocock-skills:wayfinder' },
+]
+type Action = (typeof ACTIONS)[number]
 
 const EMPTY: Snapshot = {
   project: '',
@@ -26,6 +33,23 @@ const snapshot = atom({ plugin: 'gitlab-issues', key: 'snapshot' } as const, EMP
 const filter = atom({ plugin: 'gitlab-issues', key: 'filter' } as const, null)
 const nextCheckAt = atom({ plugin: 'gitlab-issues', key: 'nextCheckAt' } as const, 0)
 const detected = atom({ plugin: 'gitlab-issues', key: 'detected' } as const, [])
+const confirming = atom({ plugin: 'gitlab-issues', key: 'confirming' } as const, null)
+
+const runAction = async ($: EngineInterface, action: Action, iid: number) => {
+  await update($, confirming, () => null)
+  const shown = `/${action.command.split(':')[1]} #${iid}`
+  // $.command.run would queue behind the turn: refuse instead.
+  if ((await $.session.info()).state?.status === 'busy') {
+    await $.ui.toast(`Claude is working: run ${shown} again when the turn ends.`)
+    return
+  }
+  try {
+    await $.command.run({ command: 'clear' })
+    await $.command.run({ command: action.command, args: `#${iid}` })
+  } catch (err) {
+    await $.ui.toast(`${shown} failed: ${err instanceof Error ? err.message : String(err)}`)
+  }
+}
 
 // A failure whose message is what the pane and the summary row show.
 class Problem extends Error {}
@@ -293,6 +317,8 @@ export const register: Register = (on, options) => {
     const selected = await read($, filter)
     const nextAt = await read($, nextCheckAt)
     const now = await $.clock.now()
+    const asking = await read($, confirming)
+    const commands = new Set((await $.command.list()).map(one => one.name))
     const isTerminal = e.surface === 'terminal'
     // A rule that never wraps: a line wider than any pane, clipped by its one-row box.
     const rule = (
@@ -398,6 +424,9 @@ export const register: Register = (on, options) => {
 
     const card = (one: Issue) => {
       const isNew = snap.newIids.includes(one.iid)
+      const action = one.labels
+        .map(name => ACTIONS.find(a => a.label === name))
+        .find(a => a !== undefined && commands.has(a.command))
       return (
         <Box
           flexDirection="column"
@@ -417,7 +446,23 @@ export const register: Register = (on, options) => {
                 new
               </Text>
             )}
+            {action && asking !== one.iid && (
+              <Button key={`action:${one.iid}`} variant="primary" onPress={() => update($, confirming, () => one.iid)}>
+                <Text>{`▶ ${action.button}`}</Text>
+              </Button>
+            )}
           </Box>
+          {action && asking === one.iid && (
+            <Box flexWrap="wrap" columnGap={1}>
+              <Text wrap="wrap">{`Clear this session and run /${action.command.split(':')[1]} #${one.iid}?`}</Text>
+              <Button key={`run:${one.iid}`} variant="primary" onPress={() => runAction($, action, one.iid)}>
+                <Text>Clear and run</Text>
+              </Button>
+              <Button key={`cancel:${one.iid}`} onPress={() => update($, confirming, () => null)}>
+                <Text>Cancel</Text>
+              </Button>
+            </Box>
+          )}
           <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>
             <Box flexWrap="wrap" columnGap={1} flexShrink={1}>
               {one.labels.map(chip)}

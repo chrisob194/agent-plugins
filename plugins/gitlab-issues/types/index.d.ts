@@ -21,6 +21,8 @@ declare module 'claude-code' {
       nextCheckAt: number
       // tool_use_ids of the Bash calls whose glab command triggered a refresh
       detected: string[]
+      // iid of the card asking to confirm its action, null when none asks
+      confirming: number | null
     }
   }
 }

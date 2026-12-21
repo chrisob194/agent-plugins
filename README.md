@@ -10,6 +10,7 @@ A mod that shows the open issues of the current GitLab project in a pane beside 
 
 - `/issues` opens and closes the pane. Filter chips at the top narrow the list to one label.
 - The pane refreshes right after the agent runs a `glab issue …` command (or `glab api` on an issues endpoint), and marks issues created since the previous refresh as `new`.
+- A card labelled `needs-triage`, `ready-for-agent` or `wayfinder:map` gets a button (`▶ Triage`, `▶ Implement`, `▶ Wayfind`) that, after a confirm in the card, runs `/clear` and then `/mattpocock-skills:triage|implement|wayfinder #N`. The button shows only when that skill is installed, and is refused while Claude is working. After `/clear` the skill runs as the mod's action, without the consent you gave earlier in the session.
 - It also refreshes when you submit a prompt and the data is older than a minute, and on a timer (option `refreshMinutes`, default 10).
 - All data comes from your existing `glab` login, run in the session's working directory: the mod reads, stores and sends no token. The project is the one `glab` finds from the git remote.
 
