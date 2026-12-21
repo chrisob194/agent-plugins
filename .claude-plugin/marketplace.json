@@ -1,0 +1,12 @@
+{
+  "name": "agent-plugins",
+  "owner": { "name": "chrisob194" },
+  "description": "Claude Code mods and plugins by chrisob194.",
+  "plugins": [
+    {
+      "name": "gitlab-issues",
+      "source": "./plugins/gitlab-issues",
+      "description": "Open GitLab issues with colored labels in a pane beside the chat."
+    }
+  ]
+}
