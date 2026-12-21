@@ -12,6 +12,14 @@ _Avoid_: forge, provider, backend
 The part of the issues pane that speaks to one **Tracker** through its CLI (`gh` or `glab`): it fetches the issues and labels, recognizes the agent's issue commands and words the errors.
 _Avoid_: adapter, client
 
+**Merge request**:
+A proposal on the **Tracker** to merge one branch into another. The pane shows it in its **Tracker**'s own word: merge request on GitLab, pull request on GitHub.
+_Avoid_: change request
+
+**Pipeline**:
+One run of the **Tracker**'s CI on a commit, with a state such as running, passed or failed. The pane shows it in its **Tracker**'s own word: pipeline on GitLab, action run on GitHub.
+_Avoid_: workflow run, build, job (a pipeline's step)
+
 **Action**:
 A button on the issues pane that clears the session and starts one of Matt Pocock's skills.
 _Avoid_: command, shortcut
