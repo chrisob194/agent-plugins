@@ -18,7 +18,7 @@ const REMOTE = {
 }
 const CLI = { github: 'gh', gitlab: 'glab' }
 // The branch glyph each surface draws: a Nerd Font one on the terminal only.
-const GLYPH = { terminal: '\ue0a0', desktop: '⎇' }
+const GLYPH: Record<(typeof SURFACES)[number], string> = { terminal: '\ue0a0', desktop: '⎇' }
 // The indicator's whole text on a surface, e.g. onBranch('terminal', 'main [⇣3]').
 const onBranch = (surface: (typeof SURFACES)[number], rest: string) => `on ${GLYPH[surface]} ${rest}`
 const exactly = (text: string) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)
@@ -174,6 +174,9 @@ const git = (world: World, args: string[]) => {
       return ok(`${g.branch}\n`)
     case 'status --porcelain --untracked-files=no':
       return ok(g.dirty ? ' M hooks/register.tsx\n' : '')
+    // a status that counts untracked files would show them as changes
+    case 'status --porcelain':
+      return ok((g.dirty ? ' M hooks/register.tsx\n' : '') + (g.untracked ? '?? notes.md\n' : ''))
     case `rev-list --left-right --count ${def}...origin/${def}`:
       return ok(`${g.ahead}\t${g.behind}\n`)
     case 'fetch origin':
@@ -930,6 +933,8 @@ test('only state-changing git commands recompute the branch state', async ($, on
     'git stash push -m tag',
     'git reset --hard HEAD~1',
     'cd sub && git -C .. switch main',
+    'git --no-pager rebase origin/main',
+    'git fetch origin',
   ]) {
     world.gitCalls = []
     await $.tool.call({ tool: 'Bash', command })
@@ -937,6 +942,20 @@ test('only state-changing git commands recompute the branch state', async ($, on
     expect(world.gitCalls, command).toContainEqual(['rev-parse', '--abbrev-ref', 'HEAD'])
   }
 })
+
+type Kit = Awaited<ReturnType<typeof setup>>
+
+// The clone back to `git` and the pane reading it, toasts and runs emptied: a fresh start for the next surface.
+const startOver = async ($: Parameters<TestBody>[0], kit: Kit, world: World, git: Partial<Git>) => {
+  world.git = { ...newWorld().git, ...git }
+  kit.runs.length = 0
+  kit.toasts.length = 0
+  await kit.clock.advance(61_000)
+  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
+  await kit.clock.settle()
+  world.gitCalls = []
+  world.log = []
+}
 
 test('refreshes never fetch: session start, timed, on prompt, after an issue command', { options: { refreshMinutes: 2 } }, async ($, on) => {
   const world = newWorld()
@@ -950,48 +969,45 @@ test('refreshes never fetch: session start, timed, on prompt, after an issue com
   expect(world.issueCalls).toBeGreaterThan(2)
   expect(world.gitCalls.length).toBeGreaterThan(0)
   expect(fetches(world)).toEqual([])
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: exactly(onBranch('terminal', 'main')) })).toBeDefined()
-  await ui.unmount()
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ type: 'Text', text: exactly(onBranch(surface, 'main')) })).toBeDefined()
+    await ui.unmount()
+  }
 })
 
 test('Pull on the default branch fetches and fast-forwards it', async ($, on) => {
   const world = newWorld()
-  world.git.unfetched = 3
-  const { clock, toasts } = await setup($, on, world)
-  world.gitCalls = []
+  const kit = await setup($, on, world)
   for (const surface of SURFACES) {
+    await startOver($, kit, world, { unfetched: 3 })
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await ui.find({ key: 'pull' }), surface).toBeDefined()
+    await ui.press({ key: 'pull' })
+    await kit.clock.settle()
+    expect(world.gitCalls).toContainEqual(['fetch', 'origin'])
+    expect(world.gitCalls).toContainEqual(['merge', '--ff-only', 'origin/main'])
+    expect(world.git.behind).toBe(0)
+    expect(kit.toasts).toEqual(['Pulled main from origin.'])
+    expect(await ui.find({ type: 'Text', text: exactly(onBranch(surface, 'main')) })).toBeDefined()
     await ui.unmount()
   }
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.press({ key: 'pull' })
-  await clock.settle()
-  expect(world.gitCalls).toContainEqual(['fetch', 'origin'])
-  expect(world.gitCalls).toContainEqual(['merge', '--ff-only', 'origin/main'])
-  expect(world.git.behind).toBe(0)
-  expect(toasts).toEqual(['Pulled main from origin.'])
-  expect(await ui.find({ type: 'Text', text: exactly(onBranch('terminal', 'main')) })).toBeDefined()
-  await ui.unmount()
 })
 
 test('Pull on another branch fast-forwards the default branch without switching', async ($, on) => {
   const world = newWorld()
-  world.git.branch = 'feat/x'
-  world.git.unfetched = 2
-  const { clock, toasts } = await setup($, on, world)
-  world.gitCalls = []
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.press({ key: 'pull' })
-  await clock.settle()
-  expect(world.gitCalls).toContainEqual(['fetch', 'origin', 'main:main'])
-  expect(world.gitCalls.filter(args => args[0] === 'switch' || args[0] === 'merge')).toEqual([])
-  expect(world.git.branch).toBe('feat/x')
-  expect(world.git.behind).toBe(0)
-  expect(toasts).toEqual(['Pulled main from origin.'])
-  expect(await ui.find({ type: 'Text', text: exactly(onBranch('terminal', 'feat/x')) })).toBeDefined()
-  await ui.unmount()
+  const kit = await setup($, on, world)
+  for (const surface of SURFACES) {
+    await startOver($, kit, world, { branch: 'feat/x', unfetched: 2 })
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'pull' })
+    await kit.clock.settle()
+    expect(world.gitCalls).toContainEqual(['fetch', 'origin', 'main:main'])
+    expect(world.gitCalls.filter(args => args[0] === 'switch' || args[0] === 'merge')).toEqual([])
+    expect(world.git).toMatchObject({ branch: 'feat/x', behind: 0 })
+    expect(kit.toasts).toEqual(['Pulled main from origin.'])
+    expect(await ui.find({ type: 'Text', text: exactly(onBranch(surface, 'feat/x')) })).toBeDefined()
+    await ui.unmount()
+  }
 })
 
 const PULL_REFUSED: readonly (readonly [string, Partial<Git>, string])[] = [
@@ -1006,15 +1022,16 @@ const PULL_REFUSED: readonly (readonly [string, Partial<Git>, string])[] = [
 for (const [name, git, toast] of PULL_REFUSED)
   test(`Pull changes nothing when ${name}`, async ($, on) => {
     const world = newWorld()
-    world.git = { ...world.git, ...git }
-    const { clock, toasts } = await setup($, on, world)
-    world.gitCalls = []
-    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    await ui.press({ key: 'pull' })
-    await clock.settle()
-    expect(toasts).toEqual([toast])
-    expect(world.gitCalls.filter(args => args[0] === 'merge' || args.length === 3 && args[0] === 'fetch')).toEqual([])
-    await ui.unmount()
+    const kit = await setup($, on, world)
+    for (const surface of SURFACES) {
+      await startOver($, kit, world, git)
+      const ui = await $.ui.mount({ ...PANE, surface })
+      await ui.press({ key: 'pull' })
+      await kit.clock.settle()
+      expect(kit.toasts).toEqual([toast])
+      expect(world.gitCalls.filter(args => args[0] === 'merge' || (args.length === 3 && args[0] === 'fetch'))).toEqual([])
+      await ui.unmount()
+    }
   })
 
 test('the confirm row names the switch and the pull when another branch is checked out', async ($, on) => {
@@ -1032,36 +1049,38 @@ test('the confirm row names the switch and the pull when another branch is check
 
 test('an Action on a clean tree switches to the default branch and fast-forwards it, then clears and runs', async ($, on) => {
   const world = newWorld()
-  world.git.branch = 'feat/x'
-  world.git.unfetched = 2
-  const { runs, toasts } = await setup($, on, world)
-  world.log = []
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.press({ key: 'action:40' })
-  await ui.press({ key: 'run:40' })
-  expect(toasts).toEqual([])
-  expect(runs).toEqual(['/clear', '/mattpocock-skills:implement #40'])
-  const at = (entry: string) => world.log.indexOf(entry)
-  expect(at('git fetch origin')).toBeGreaterThanOrEqual(0)
-  expect(at('git fetch origin')).toBeLessThan(at('git switch main'))
-  expect(at('git switch main')).toBeLessThan(at('git merge --ff-only origin/main'))
-  expect(at('git merge --ff-only origin/main')).toBeLessThan(at('/clear'))
-  expect(at('/clear')).toBeLessThan(at('/mattpocock-skills:implement #40'))
-  expect(world.git).toMatchObject({ branch: 'main', behind: 0 })
-  expect(await ui.find({ type: 'Text', text: exactly(onBranch('terminal', 'main')) })).toBeDefined()
-  await ui.unmount()
+  const kit = await setup($, on, world)
+  for (const surface of SURFACES) {
+    await startOver($, kit, world, { branch: 'feat/x', unfetched: 2 })
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'action:40' })
+    await ui.press({ key: 'run:40' })
+    expect(kit.toasts).toEqual([])
+    expect(kit.runs).toEqual(['/clear', '/mattpocock-skills:implement #40'])
+    const at = (entry: string) => world.log.indexOf(entry)
+    expect(at('git fetch origin')).toBeGreaterThanOrEqual(0)
+    expect(at('git fetch origin')).toBeLessThan(at('git switch main'))
+    expect(at('git switch main')).toBeLessThan(at('git merge --ff-only origin/main'))
+    expect(at('git merge --ff-only origin/main')).toBeLessThan(at('/clear'))
+    expect(at('/clear')).toBeLessThan(at('/mattpocock-skills:implement #40'))
+    expect(world.git).toMatchObject({ branch: 'main', behind: 0 })
+    expect(await ui.find({ type: 'Text', text: exactly(onBranch(surface, 'main')) })).toBeDefined()
+    await ui.unmount()
+  }
 })
 
 test('an Action with untracked files only still runs', async ($, on) => {
   const world = newWorld()
-  world.git.untracked = true
-  const { runs, toasts } = await setup($, on, world)
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.press({ key: 'action:40' })
-  await ui.press({ key: 'run:40' })
-  expect(toasts).toEqual([])
-  expect(runs).toEqual(['/clear', '/mattpocock-skills:implement #40'])
-  await ui.unmount()
+  const kit = await setup($, on, world)
+  for (const surface of SURFACES) {
+    await startOver($, kit, world, { untracked: true })
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'action:40' })
+    await ui.press({ key: 'run:40' })
+    expect(kit.toasts).toEqual([])
+    expect(kit.runs).toEqual(['/clear', '/mattpocock-skills:implement #40'])
+    await ui.unmount()
+  }
 })
 
 const ACTION_REFUSED: readonly (readonly [string, Partial<Git>, string])[] = [
@@ -1082,18 +1101,19 @@ const ACTION_REFUSED: readonly (readonly [string, Partial<Git>, string])[] = [
 for (const [name, git, toast] of ACTION_REFUSED)
   test(`an Action with ${name} is refused with a toast: no /clear, no skill`, async ($, on) => {
     const world = newWorld()
-    world.git = { ...world.git, ...git }
-    const { runs, toasts } = await setup($, on, world)
-    const before = world.git.branch
-    world.gitCalls = []
-    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    await ui.press({ key: 'action:40' })
-    await ui.press({ key: 'run:40' })
-    expect(toasts).toEqual([toast])
-    expect(runs).toEqual([])
-    expect(world.git.branch).toBe(before)
-    expect(world.gitCalls).toContainEqual(['fetch', 'origin'])
-    expect(world.gitCalls.filter(args => args[0] === 'merge')).toEqual([])
-    if (git.dirty || git.ahead) expect(world.gitCalls.filter(args => args[0] === 'switch')).toEqual([])
-    await ui.unmount()
+    const kit = await setup($, on, world)
+    for (const surface of SURFACES) {
+      await startOver($, kit, world, git)
+      const before = world.git.branch
+      const ui = await $.ui.mount({ ...PANE, surface })
+      await ui.press({ key: 'action:40' })
+      await ui.press({ key: 'run:40' })
+      expect(kit.toasts).toEqual([toast])
+      expect(kit.runs).toEqual([])
+      expect(world.git.branch).toBe(before)
+      expect(world.gitCalls).toContainEqual(['fetch', 'origin'])
+      expect(world.gitCalls.filter(args => args[0] === 'merge')).toEqual([])
+      if (git.dirty || git.ahead) expect(world.gitCalls.filter(args => args[0] === 'switch')).toEqual([])
+      await ui.unmount()
+    }
   })

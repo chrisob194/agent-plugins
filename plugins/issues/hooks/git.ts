@@ -2,7 +2,7 @@ import type { BranchState, Drift } from '../types'
 import { remoteOf } from './drivers'
 import type { Run } from './drivers'
 
-type Ran = { exitCode: number; stdout: string; stderr: string }
+type Ran = Awaited<ReturnType<Run>>
 
 // A git that cannot start or times out answers as a failed run.
 const git = async (run: Run, ...args: string[]): Promise<Ran> => {
@@ -62,7 +62,7 @@ const blocker = async (run: Run, { remote, defaultBranch, branch }: BranchState)
   return undefined
 }
 
-// Pull: fetch, then fast-forward the default branch only; answers the toast.
+// Fast-forward only, so a Pull never rewrites local commits; answers the toast.
 export const pull = async (run: Run, defaultBranch: string): Promise<string> => {
   const state = await readBranch(run, defaultBranch)
   if (!state) return 'No git remote in this folder: nothing pulled.'
@@ -78,8 +78,7 @@ export const pull = async (run: Run, defaultBranch: string): Promise<string> => 
   return ran.exitCode === 0 ? `Pulled ${defaultBranch} from ${remote}.` : `Pulling ${defaultBranch} failed: ${said(ran)}`
 }
 
-// Alignment: switch to the default branch and fast-forward it, never stashing.
-// Answers why it refused, or undefined when the skill may run; `shown` names that skill in the refusal.
+// Alignment, never stashing: the refusal's toast (naming `shown`, the skill), undefined when the skill may run.
 export const align = async (run: Run, defaultBranch: string, shown: string): Promise<string | undefined> => {
   const notRun = (reason: string) => `${reason}: ${shown} not run.`
   const failed = (command: string, ran: Ran) => `${command} failed: ${said(ran)}. ${shown} not run.`
@@ -100,9 +99,12 @@ export const align = async (run: Run, defaultBranch: string, shown: string): Pro
   return undefined
 }
 
-// A git command that can move HEAD, the working tree, or the default branch against its remote.
+// Commands that move HEAD, change tracked files or move Drift, after git's global options (-C dir, --no-pager).
+// shortcut: aliases and wrappers (gh pr checkout) are missed, the next refresh catches them
 export const changesBranch = (command: string) =>
-  /\bgit\s+(?:-[Cc]\s+\S+\s+)*(?:switch|checkout|pull|merge|commit|push|stash|reset)\b/.test(command)
+  /\bgit(?:\s+-[Cc]\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+(?:switch|checkout|pull|fetch|merge|rebase|cherry-pick|revert|commit|push|stash|reset)\b/.test(
+    command,
+  )
 
 export type Tone = 'dim' | 'branch' | 'clean' | 'warn' | 'bad'
 export type Piece = { text: string; tone: Tone }

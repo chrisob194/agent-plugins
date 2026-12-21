@@ -13,7 +13,7 @@ const NEW_ROW = '#1c1a14'
 const GREY = '#888888'
 const STALE_MS = 60_000
 const RULE_WIDTH = 400 // wider than any pane
-// The branch indicator's colors.
+// Generous colors, as the issue asked: the indicator must stand out at a glance.
 const TONES: Record<Tone, string | undefined> = {
   dim: undefined,
   branch: '#c792ea',
@@ -53,18 +53,19 @@ const detected = atom({ plugin: 'issues', key: 'detected' } as const, [])
 const confirming = atom({ plugin: 'issues', key: 'confirming' } as const, null)
 const branch = atom({ plugin: 'issues', key: 'branch' } as const, null)
 
-// Reads the local git state again, never fetching.
-const syncBranch = async ($: EngineInterface, defaultBranch: string | null) => {
+// Never fetches, so it can run after every refresh and every git command of the agent.
+const rereadBranch = async ($: EngineInterface) => {
+  const { defaultBranch } = await read($, snapshot)
   const state = defaultBranch === null ? null : await readBranch(runIn($), defaultBranch)
   await update($, branch, () => state)
 }
 
-// What the Action will do, worded for its confirm row.
-const ask = (shown: string, defaultBranch: string | null, state: BranchState | null) => {
-  if (defaultBranch === null) return `Clear this session and run ${shown}?`
-  if (state !== null && state.branch !== defaultBranch)
-    return `Switch to ${defaultBranch}, pull, clear this session and run ${shown}?`
-  return `Pull ${defaultBranch}, clear this session and run ${shown}?`
+// The confirm row names every step, so a branch switch never comes as a surprise.
+const confirmText = (shown: string, state: BranchState | null) => {
+  if (state === null) return `Clear this session and run ${shown}?`
+  if (state.branch !== state.defaultBranch)
+    return `Switch to ${state.defaultBranch}, pull, clear this session and run ${shown}?`
+  return `Pull ${state.defaultBranch}, clear this session and run ${shown}?`
 }
 
 const runAction = async ($: EngineInterface, action: Action, number: number) => {
@@ -80,7 +81,7 @@ const runAction = async ($: EngineInterface, action: Action, number: number) => 
     defaultBranch === null
       ? `The default branch is not known yet: ${shown} not run.`
       : await align(runIn($), defaultBranch, shown)
-  await syncBranch($, defaultBranch)
+  await rereadBranch($)
   if (refusal !== undefined) {
     await $.ui.toast(refusal)
     return
@@ -101,9 +102,9 @@ const pullDefault = async ($: EngineInterface) => {
   if (defaultBranch === null || isPulling) return
   isPulling = true
   try {
-    const said = await pull(runIn($), defaultBranch)
-    await syncBranch($, defaultBranch)
-    await $.ui.toast(said)
+    const outcome = await pull(runIn($), defaultBranch)
+    await rereadBranch($)
+    await $.ui.toast(outcome)
   } finally {
     isPulling = false
   }
@@ -161,7 +162,7 @@ const fetchOnce = async ($: EngineInterface, trigger: string) => {
     await update($, snapshot, prev => ({ ...prev, at, trigger, error, roles }))
   }
   // a failed fetch keeps the last known default branch
-  await syncBranch($, (await read($, snapshot)).defaultBranch)
+  await rereadBranch($)
 }
 
 // WCAG relative luminance of a #rrggbb color.
@@ -293,7 +294,7 @@ export const register: Register = (on, options) => {
       void refresh($, trigger)
     }
     // the indicator follows where the agent works, without a fetch or an issue refetch
-    if (changesBranch(e.command)) void syncBranch($, (await read($, snapshot)).defaultBranch)
+    if (changesBranch(e.command)) void rereadBranch($)
 
     return ran
   })
@@ -527,7 +528,7 @@ export const register: Register = (on, options) => {
           </Box>
           {action && confirmingNumber === one.number && (
             <Box flexWrap="wrap" columnGap={1}>
-              <Text wrap="wrap">{ask(slash(action, one.number), snap.defaultBranch, state)}</Text>
+              <Text wrap="wrap">{confirmText(slash(action, one.number), state)}</Text>
               <Button key={`run:${one.number}`} variant="primary" onPress={() => runAction($, action, one.number)}>
                 <Text>Clear and run</Text>
               </Button>
