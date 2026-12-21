@@ -1,4 +1,28 @@
 export type Issue = { number: number; title: string; labels: string[]; updatedAt: string }
+// A merge request on either tracker, in the tracker-neutral words of GLOSSARY.md.
+export type MergeRequest = {
+  number: number
+  title: string
+  url: string
+  draft: boolean
+  conflicts: boolean
+  sourceBranch: string
+  author: string
+  updatedAt: string
+  // the issue it closes: GitHub's first closing reference in this repo, GitLab's <iid>- branch prefix; null when none
+  issue: number | null
+}
+// open loads with every refresh; merged and closed a page at a time, on demand.
+export type MergeRequestFilter = 'open' | 'merged' | 'closed'
+// Kept in state, so the pages already loaded survive a refresh.
+export type MergeRequestPages = {
+  filter: 'merged' | 'closed'
+  items: MergeRequest[]
+  hasMore: boolean
+  isLoading: boolean
+  error: string | null
+}
+export type Tab = 'issues' | 'mergeRequests'
 // color is #rrggbb, whatever the tracker answers
 export type Label = { name: string; color: string }
 export type TrackerName = 'github' | 'gitlab'
@@ -19,7 +43,14 @@ export type Snapshot = {
   // time of the last refresh, 0 before any
   at: number
   trigger: string
+  // a failure that leaves no project: the whole pane shows it
   error: string | null
+  // a failure of the issues (or labels) call while the project answered; the Issues tab shows it
+  issuesError: string | null
+  // the open ones, null until the first successful refresh
+  mergeRequests: MergeRequest[] | null
+  // a failure of the merge requests call while the project answered; their tab shows it
+  mergeRequestsError: string | null
   // as resolved at the last refresh
   roles: Roles
   // null before the first refresh
@@ -54,6 +85,10 @@ declare module 'claude-code' {
       confirming: number | null
       // null outside a git repo, without a remote, or before the default branch is known
       branch: BranchState | null
+      tab: Tab
+      mergeRequestFilter: MergeRequestFilter
+      // null until merged or closed is opened
+      pages: MergeRequestPages | null
     }
   }
 }

@@ -2,6 +2,8 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { On, SessionInfo, SessionState } from 'claude-code'
 import type { TestBody } from 'claude-code/testing'
 
+import type { MergeRequestFilter } from '../types'
+
 const NOW = Date.parse('2026-12-21T12:00:00Z')
 const HOUR = 3_600_000
 const DAY = 24 * HOUR
@@ -99,6 +101,70 @@ const asGithub = (one: Fixture) => ({
 })
 const colorOfFixture = (name: string) => LABELS.find(one => one.name === name)?.color ?? '#000000'
 
+type MrFixture = {
+  number: number
+  title: string
+  branch: string
+  author: string
+  age: number
+  state: MergeRequestFilter
+  draft: boolean
+  conflicts: boolean
+  // the issues a GitHub pull request closes, in this repo and in another; GitLab reads the branch instead
+  closes: number[]
+  closesElsewhere: number[]
+}
+const mr = (number: number, title: string, branch: string, more: Partial<MrFixture> = {}): MrFixture => ({
+  number,
+  title,
+  branch,
+  author: 'ada',
+  age: HOUR,
+  state: 'open',
+  draft: false,
+  conflicts: false,
+  closes: [],
+  closesElsewhere: [],
+  ...more,
+})
+// #12 closes #40 on both trackers; #14's branch names #37, which only GitLab reads, and on GitHub it closes another repo's #37.
+const MERGE_REQUESTS = [
+  mr(12, 'Handle the empty config file', '40-empty-config', { closes: [40], age: 3 * HOUR }),
+  mr(13, 'Draft: rework the export', 'feature-x', { draft: true, conflicts: true, author: 'bob', age: DAY }),
+  mr(14, 'Rename the settings command', '37-rename-settings', { age: 2 * DAY, closesElsewhere: [37] }),
+]
+const MR_URL = {
+  github: (n: number) => `https://github.com/team/my-project/pull/${n}`,
+  gitlab: (n: number) => `https://gitlab.example.com/team/my-project/-/merge_requests/${n}`,
+}
+const asGithubPr = (one: MrFixture) => ({
+  number: one.number,
+  title: one.title,
+  url: MR_URL.github(one.number),
+  isDraft: one.draft,
+  mergeable: one.conflicts ? 'CONFLICTING' : 'MERGEABLE',
+  headRefName: one.branch,
+  author: { id: 'U_1', is_bot: false, login: one.author, name: '' },
+  updatedAt: new Date(NOW - one.age).toISOString(),
+  closingIssuesReferences: [
+    ...one.closesElsewhere.map(number => ({ id: `X_${number}`, number, url: `https://github.com/team/other/issues/${number}` })),
+    ...one.closes.map(number => ({ id: `I_${number}`, number, url: `https://github.com/team/my-project/issues/${number}` })),
+  ],
+})
+const asGitlabMr = (one: MrFixture) => ({
+  iid: one.number,
+  title: one.title,
+  web_url: MR_URL.gitlab(one.number),
+  draft: one.draft,
+  has_conflicts: one.conflicts,
+  source_branch: one.branch,
+  author: { id: 1, username: one.author },
+  updated_at: new Date(NOW - one.age).toISOString(),
+})
+// n merge requests in one state, newest first.
+const history = (state: MergeRequestFilter, n: number, from: number) =>
+  Array.from({ length: n }, (_, i) => mr(from + i, `${state} change ${from + i}`, `topic-${from + i}`, { state, age: (i + 1) * DAY }))
+
 // The local clone as git answers it.
 type Git = {
   // false outside a git repo
@@ -132,6 +198,13 @@ type World = {
   // the merged settings' pluginConfigs
   pluginConfigs: Record<string, unknown>
   issues: Fixture[]
+  // every state's, newest first
+  mergeRequests: MrFixture[]
+  // stderr of the issues call alone, of the merge requests call alone
+  issuesFailure?: string
+  mergeRequestsFailure?: string
+  // every merge requests call's argv
+  mergeRequestCalls: string[][]
   // stderr of a failing CLI, 'missing' when it cannot start, 'timeout' when it hangs
   failure?: string
   // resolves a held issues call, when set
@@ -208,6 +281,27 @@ const git = (world: World, args: string[]) => {
   return failed('unknown')
 }
 
+// What gh pr list or the GitLab merge_requests endpoint answers for this argv.
+const mergeRequestsAnswer = (world: World, cli: string, argv: string[]) => {
+  if (cli === 'gh') {
+    const flag = (name: string) => argv[argv.indexOf(name) + 1] ?? ''
+    const state = flag('--state')
+    const search = argv.includes('--search') ? flag('--search') : ''
+    // gh's closed holds the merged ones too, unless the search says is:unmerged
+    const states = state === 'closed' && !search.includes('is:unmerged') ? ['closed', 'merged'] : [state]
+    const limit = Number(flag('--limit'))
+    return world.mergeRequests.filter(one => states.includes(one.state)).slice(0, limit).map(asGithubPr)
+  }
+  const query = new URLSearchParams(String(argv[2]).split('?')[1])
+  const state = query.get('state') === 'opened' ? 'open' : query.get('state')
+  const perPage = Number(query.get('per_page'))
+  const page = Number(query.get('page') ?? 1)
+  return world.mergeRequests
+    .filter(one => one.state === state)
+    .slice(perPage * (page - 1), perPage * page)
+    .map(asGitlabMr)
+}
+
 const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
   const clock = mock.clock(on, { now: NOW })
   const toolIds: string[] = []
@@ -245,11 +339,18 @@ const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
     if (world.failure === 'missing') return { deny: `spawn ${cli} ENOENT` }
     if (world.failure === 'timeout') return { deny: `${cli} timed out after 60000 ms` }
     const isIssues = cli === 'gh' ? noun === 'issue' : String(argv[2]).includes('/issues')
+    const isMergeRequests = cli === 'gh' ? noun === 'pr' : String(argv[2]).includes('/merge_requests')
     if (isIssues) {
       world.issueCalls += 1
       await world.hold
     }
     if (world.failure !== undefined) return failed(world.failure)
+    if (isIssues && world.issuesFailure !== undefined) return failed(world.issuesFailure)
+    if (isMergeRequests) {
+      world.mergeRequestCalls.push(argv)
+      if (world.mergeRequestsFailure !== undefined) return failed(world.mergeRequestsFailure)
+      return ok(mergeRequestsAnswer(world, cli!, argv))
+    }
     if (cli === 'gh') {
       if (noun === 'issue') return ok(world.issues.map(asGithub))
       if (noun === 'label') return ok(LABELS.map(one => ({ name: one.name, color: one.color.slice(1) })))
@@ -275,6 +376,8 @@ const newWorld = (tracker: Tracker = 'gitlab'): World => ({
   log: [],
   pluginConfigs: {},
   issues: [...ISSUES],
+  mergeRequests: [...MERGE_REQUESTS],
+  mergeRequestCalls: [],
   issueCalls: 0,
   calls: [],
   commands: [...SKILLS],
@@ -287,7 +390,7 @@ for (const tracker of TRACKERS)
     await setup($, on, newWorld(tracker))
     for (const surface of SURFACES) {
       const ui = await $.ui.mount({ ...PANE, surface })
-      expect((await ui.find({ type: 'Text', text: /^Issues · my-project$/ }))).toBeDefined()
+      expect((await ui.find({ type: 'Text', text: /^my-project$/ }))).toBeDefined()
       const number = await ui.find({ type: 'Text', text: '#40' })
       expect(number?.props.color).toBe(AMBER)
       expect(number?.props.bold).toBe(true)
@@ -328,7 +431,7 @@ test('github: issues come from gh issue list (no pull requests), never gh api', 
 test('tracker auto: a github.com remote reads GitHub, gitlab.com and self-hosted read GitLab', async ($, on) => {
   const world = newWorld('github')
   const { clock } = await setup($, on, world)
-  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh'])
+  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh', 'gh'])
   for (const [remote, cli] of [
     ['git@gitlab.com:team/my-project.git', 'glab'],
     ['ssh://git@git.corp.example:2222/team/my-project.git', 'glab'],
@@ -348,52 +451,52 @@ test('tracker auto with no remote falls back to GitLab', async ($, on) => {
   const world = newWorld()
   world.remote = null
   await setup($, on, world)
-  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab'])
+  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab'])
 })
 
 test('an explicit tracker in the merged settings wins over the remote', async ($, on) => {
   const world = newWorld('github')
   world.pluginConfigs = withOptions({ tracker: 'gitlab' })
   await setup($, on, world)
-  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab'])
+  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab'])
 })
 
 test('the tracker option given at load applies when the settings hold none', { options: { tracker: 'github' } }, async ($, on) => {
   const world = newWorld('gitlab')
   await setup($, on, world)
-  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh'])
+  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh', 'gh'])
 })
 
 test('a settings change mid-session applies at the next refresh', async ($, on) => {
   const world = newWorld('github')
   const { clock } = await setup($, on, world)
-  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh'])
+  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh', 'gh'])
   world.pluginConfigs = withOptions({ tracker: 'gitlab' })
   world.calls = []
   await clock.advance(61_000)
   await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
   await clock.settle()
-  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab'])
+  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab'])
 })
 
 test('an option removed from the settings mid-session falls back to its default, not the load-time value', { options: { tracker: 'gitlab' } }, async ($, on) => {
   const world = newWorld('github')
   world.pluginConfigs = withOptions({ tracker: 'gitlab' })
   const { clock } = await setup($, on, world)
-  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab'])
+  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab'])
   world.pluginConfigs = withOptions({})
   world.calls = []
   await clock.advance(61_000)
   await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
   await clock.settle()
-  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh'])
+  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh', 'gh'])
 })
 
 test('a --plugin-dir key (issues@inline) is read too', async ($, on) => {
   const world = newWorld('github')
   world.pluginConfigs = { 'other@agent-plugins': { options: { tracker: 'github' } }, 'issues@inline': { options: { tracker: 'gitlab' } } }
   await setup($, on, world)
-  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab'])
+  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab'])
 })
 
 test('separators never wrap: one fixed rule clipped by a one-row box, at any width', async ($, on) => {
@@ -616,12 +719,30 @@ for (const tracker of TRACKERS)
 
 const RECOGNIZED = {
   github: {
-    yes: ['gh issue list', 'gh issue close 3', 'gh api repos/team/my-project/issues/3/comments', 'cd x && gh issue edit 3 --add-label bug'],
-    no: ['glab issue list', 'gh pr list', 'gh api repos/team/my-project/pulls', 'echo high issue'],
+    yes: [
+      'gh issue list',
+      'gh issue close 3',
+      'gh api repos/team/my-project/issues/3/comments',
+      'cd x && gh issue edit 3 --add-label bug',
+      'gh pr create --fill',
+      'gh pr list',
+      'gh api repos/team/my-project/pulls/3/reviews',
+      'git push -u origin 5-fix',
+      'git -C /repo push',
+    ],
+    no: ['glab issue list', 'glab mr list', 'gh repo view', 'gh api repos/team/my-project/commits', 'echo high issue', 'git status', 'echo git pushed'],
   },
   gitlab: {
-    yes: ['glab issue list', 'glab issue close 3', 'glab api projects/:id/issues/3/notes'],
-    no: ['gh issue list', 'glab mr list', 'glab api projects/:id/merge_requests'],
+    yes: [
+      'glab issue list',
+      'glab issue close 3',
+      'glab api projects/:id/issues/3/notes',
+      'glab mr list',
+      'glab mr create --fill',
+      'glab api projects/:id/merge_requests/3/notes',
+      'git push',
+    ],
+    no: ['gh issue list', 'gh pr list', 'glab repo view', 'glab api projects/:id/pipelines', 'git commit -m push'],
   },
 }
 
@@ -1156,3 +1277,266 @@ for (const [name, git, toast] of ACTION_REFUSED)
       await ui.unmount()
     }
   })
+
+// What a Link shows: the kit's text leads with its href.
+type Found = { text: string; props: Record<string, unknown> }
+const shown = (link: Found | undefined) => link?.text.replace(String(link.props.href), '')
+
+// The tracker's own words for a merge request.
+const MR_WORDS = {
+  github: { title: 'Pull requests', noun: 'pull requests', sigil: '#' },
+  gitlab: { title: 'Merge requests', noun: 'merge requests', sigil: '!' },
+}
+
+for (const tracker of TRACKERS)
+  test(`${tracker}: the tabs count the open issues and the open ${MR_WORDS[tracker].noun}; the header names the project`, async ($, on) => {
+    const world = newWorld(tracker)
+    world.mergeRequests = [...MERGE_REQUESTS, ...history('merged', 3, 100)]
+    await setup($, on, world)
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...PANE, surface })
+      expect(await ui.find({ type: 'Text', text: exactly('my-project') })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /Issues ·/ })).toBeUndefined()
+      expect((await ui.find({ type: 'Text', text: exactly(' Issues 3 ') }))?.props.inverse).toBe(true)
+      expect((await ui.find({ type: 'Text', text: exactly(`${MR_WORDS[tracker].title} 3`) }))?.props.dimColor).toBe(true)
+      await ui.unmount()
+    }
+  })
+
+for (const tracker of TRACKERS)
+  test(`${tracker}: a refresh makes one tracker call more than the issues alone, for the open ${MR_WORDS[tracker].noun}`, async ($, on) => {
+    const world = newWorld(tracker)
+    await setup($, on, world)
+    expect(world.calls).toHaveLength(4)
+    expect(world.mergeRequestCalls).toEqual([
+      tracker === 'github'
+        ? ['gh', 'pr', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title,url,isDraft,mergeable,headRefName,author,updatedAt,closingIssuesReferences']
+        : ['glab', 'api', 'projects/:id/merge_requests?state=opened&per_page=100'],
+    ])
+  })
+
+for (const tracker of TRACKERS)
+  test(`${tracker}: each ${MR_WORDS[tracker].noun.slice(0, -1)} row links ↗, number and title to its page, with badges, branch, author, age and linked issue`, async ($, on) => {
+    await setup($, on, newWorld(tracker))
+    const { sigil } = MR_WORDS[tracker]
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...PANE, surface })
+      await ui.press({ key: 'tab:mergeRequests' })
+      expect((await ui.find({ type: 'Text', text: exactly(' open ') }))?.props.inverse).toBe(true)
+      const links = await ui.findAll({ type: 'Link' })
+      expect(links.map(one => [shown(one), one.props.href])).toEqual([
+        [`↗ ${sigil}12 Handle the empty config file`, MR_URL[tracker](12)],
+        [`↗ ${sigil}13 Draft: rework the export`, MR_URL[tracker](13)],
+        [`↗ ${sigil}14 Rename the settings command`, MR_URL[tracker](14)],
+      ])
+      expect(await ui.findAll({ type: 'Text', text: exactly('[draft]') })).toHaveLength(1)
+      expect(await ui.findAll({ type: 'Text', text: exactly('[conflicts]') })).toHaveLength(1)
+      expect(await ui.find({ type: 'Text', text: exactly('40-empty-config') })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: exactly('@bob') })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: exactly('3h') })).toBeDefined()
+      // #12 closes #40 on both; #14's branch 37-… links #37 on GitLab only; feature-x links none
+      const linked = (await ui.findAll({ type: 'Text', text: /^#\d+$/ })).map(one => one.text)
+      expect(linked).toEqual(tracker === 'github' ? ['#40'] : ['#40', '#37'])
+      await ui.unmount()
+    }
+  })
+
+for (const tracker of TRACKERS)
+  test(`${tracker}: an issue card links its open ${MR_WORDS[tracker].noun.slice(0, -1)}, and only that`, async ($, on) => {
+    await setup($, on, newWorld(tracker))
+    const { sigil } = MR_WORDS[tracker]
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...PANE, surface })
+      const links = await ui.findAll({ type: 'Link' })
+      expect(links.map(one => [shown(one), one.props.href])).toEqual(
+        tracker === 'github'
+          ? [[`↗ ${sigil}12`, MR_URL[tracker](12)]]
+          : [
+              [`↗ ${sigil}12`, MR_URL[tracker](12)],
+              [`↗ ${sigil}14`, MR_URL[tracker](14)],
+            ],
+      )
+      await ui.unmount()
+    }
+  })
+
+for (const tracker of TRACKERS)
+  test(`${tracker}: merged loads 20 at a time on demand; Show more appends, then goes; open makes no call`, async ($, on) => {
+    const world = newWorld(tracker)
+    world.mergeRequests = [...MERGE_REQUESTS, ...history('merged', 45, 100), ...history('closed', 2, 200)]
+    const { clock } = await setup($, on, world)
+    const { sigil } = MR_WORDS[tracker]
+    for (const surface of SURFACES) {
+      world.mergeRequestCalls = []
+      const ui = await $.ui.mount({ ...PANE, surface })
+      await ui.press({ key: 'tab:mergeRequests' })
+      expect(world.mergeRequestCalls).toHaveLength(0)
+
+      await ui.press({ key: 'mr:merged' })
+      await clock.settle()
+      expect(world.mergeRequestCalls).toHaveLength(1)
+      let links = await ui.findAll({ type: 'Link' })
+      expect(links).toHaveLength(20)
+      expect(shown(links[0])).toBe(`↗ ${sigil}100 merged change 100`)
+      expect(await ui.find({ type: 'Button', key: 'more' })).toBeDefined()
+
+      await ui.press({ key: 'more' })
+      await clock.settle()
+      links = await ui.findAll({ type: 'Link' })
+      expect(links).toHaveLength(40)
+      expect(shown(links[20])).toBe(`↗ ${sigil}120 merged change 120`)
+
+      await ui.press({ key: 'more' })
+      await clock.settle()
+      links = await ui.findAll({ type: 'Link' })
+      expect(links.map(one => shown(one)?.split(' ')[1])).toEqual(history('merged', 45, 100).map(one => `${sigil}${one.number}`))
+      expect(await ui.find({ type: 'Button', key: 'more' })).toBeUndefined()
+      expect(world.mergeRequestCalls).toHaveLength(3)
+
+      // closed without merge only
+      await ui.press({ key: 'mr:closed' })
+      await clock.settle()
+      links = await ui.findAll({ type: 'Link' })
+      expect(links.map(one => shown(one)?.split(' ')[1])).toEqual([`${sigil}200`, `${sigil}201`])
+      expect(await ui.find({ type: 'Button', key: 'more' })).toBeUndefined()
+
+      const before = world.mergeRequestCalls.length
+      await ui.press({ key: 'mr:open' })
+      await clock.settle()
+      expect(world.mergeRequestCalls).toHaveLength(before)
+      expect(await ui.findAll({ type: 'Link' })).toHaveLength(3)
+      await ui.press({ key: 'tab:issues' })
+      await ui.unmount()
+    }
+  })
+
+for (const tracker of TRACKERS)
+  test(`${tracker}: each filter says when it has no ${MR_WORDS[tracker].noun}`, async ($, on) => {
+    const world = newWorld(tracker)
+    world.mergeRequests = []
+    const { clock } = await setup($, on, world)
+    const { noun, title } = MR_WORDS[tracker]
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...PANE, surface })
+      await ui.press({ key: 'tab:mergeRequests' })
+      expect(await ui.find({ type: 'Text', text: exactly(` ${title} 0 `) })).toBeDefined()
+      for (const filter of ['merged', 'closed', 'open']) {
+        await ui.press({ key: `mr:${filter}` })
+        await clock.settle()
+        expect(await ui.find({ type: 'Text', text: exactly(`No ${filter} ${noun}.`) }), filter).toBeDefined()
+      }
+      await ui.unmount()
+    }
+  })
+
+for (const tracker of TRACKERS)
+  test(`${tracker}: a failing ${MR_WORDS[tracker].noun} call leaves the Issues tab working and marks its own tab with !`, async ($, on) => {
+    const world = newWorld(tracker)
+    world.mergeRequestsFailure = 'HTTP 403: Resource not accessible by integration'
+    await setup($, on, world)
+    const { title } = MR_WORDS[tracker]
+    const message = `${tracker === 'github' ? 'GitHub' : 'GitLab'} API error: HTTP 403: Resource not accessible by integration`
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...PANE, surface })
+      expect(await ui.find({ type: 'Text', text: exactly(' Issues 3 ') })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: exactly(`${title} !`) })).toBeDefined()
+      expect(await leaf(ui, '#40')).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: message })).toBeUndefined()
+      // no linked merge request on the cards
+      expect(await ui.findAll({ type: 'Link' })).toHaveLength(0)
+      await ui.press({ key: 'tab:mergeRequests' })
+      expect(await ui.find({ type: 'Text', text: message })).toBeDefined()
+      await ui.press({ key: 'tab:issues' })
+      await ui.unmount()
+      const band = await $.ui.mount({ ...BAND, surface })
+      expect(await band.find({ type: 'Text', text: exactly('3 open') })).toBeDefined()
+      await band.unmount()
+    }
+  })
+
+for (const tracker of TRACKERS)
+  test(`${tracker}: a failing issues call leaves the ${MR_WORDS[tracker].noun} tab working and marks Issues with !`, async ($, on) => {
+    const world = newWorld(tracker)
+    world.issuesFailure = 'HTTP 502: Bad Gateway'
+    await setup($, on, world)
+    const { title } = MR_WORDS[tracker]
+    const message = `${tracker === 'github' ? 'GitHub' : 'GitLab'} API error: HTTP 502: Bad Gateway`
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...PANE, surface })
+      expect(await ui.find({ type: 'Text', text: exactly(' Issues ! ') })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: message })).toBeDefined()
+      await ui.press({ key: 'tab:mergeRequests' })
+      expect(await ui.find({ type: 'Text', text: message })).toBeUndefined()
+      expect(await ui.findAll({ type: 'Link' })).toHaveLength(3)
+      await ui.press({ key: 'tab:issues' })
+      await ui.unmount()
+      const band = await $.ui.mount({ ...BAND, surface })
+      expect(await band.find({ type: 'Text', text: message })).toBeDefined()
+      await band.unmount()
+    }
+  })
+
+test('the selected tab survives a refresh', async ($, on) => {
+  const world = newWorld()
+  const { clock } = await setup($, on, world)
+  const picker = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await picker.press({ key: 'tab:mergeRequests' })
+  await picker.unmount()
+  await $.tool.call({ tool: 'Bash', command: 'glab mr create --fill' })
+  await clock.settle()
+  expect(world.issueCalls).toBe(2)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect((await ui.find({ type: 'Text', text: exactly(' Merge requests 3 ') }))?.props.inverse).toBe(true)
+    expect(await ui.findAll({ type: 'Link' })).toHaveLength(3)
+    await ui.unmount()
+  }
+})
+
+test('git push refreshes, and its row names git as the command detected', async ($, on) => {
+  const world = newWorld('github')
+  const { clock, toolIds } = await setup($, on, world)
+  await $.tool.call({ tool: 'Bash', command: 'git push -u origin 40-empty-config' })
+  await clock.settle()
+  expect(world.issueCalls).toBe(2)
+  for (const surface of SURFACES) {
+    const row = await $.ui.mount({
+      plugin: 'issues',
+      surface,
+      component: 'ToolUse',
+      requestId: toolIds[0]!,
+      props: {
+        tool_use_id: toolIds[0]!,
+        tool: 'Bash',
+        input: { command: 'git push -u origin 40-empty-config' },
+        isRunning: false,
+        isErrored: false,
+        isInterrupted: false,
+      },
+    })
+    expect(await row.find({ type: 'Text', text: '⎿ issues: pane refreshed (git command detected)' })).toBeDefined()
+    await row.unmount()
+  }
+})
+
+test('a tracker change drops the loaded pages and goes back to open, never loading forever', async ($, on) => {
+  const world = newWorld('gitlab')
+  world.mergeRequests = [...MERGE_REQUESTS, ...history('merged', 2, 100)]
+  const { clock } = await setup($, on, world)
+  const picker = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await picker.press({ key: 'tab:mergeRequests' })
+  await picker.press({ key: 'mr:merged' })
+  await clock.settle()
+  await picker.unmount()
+  world.pluginConfigs = withOptions({ tracker: 'github' })
+  world.remote = REMOTE.github
+  await $.tool.call({ tool: 'Bash', command: 'glab issue list' })
+  await clock.settle()
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect((await ui.find({ type: 'Text', text: exactly(' open ') }))?.props.inverse).toBe(true)
+    expect(await ui.find({ type: 'Text', text: /Loading/ })).toBeUndefined()
+    expect(await ui.findAll({ type: 'Link' })).toHaveLength(3)
+    await ui.unmount()
+  }
+})

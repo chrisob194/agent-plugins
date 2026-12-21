@@ -9,7 +9,7 @@ The place where a repo's issues live: GitHub or GitLab.
 _Avoid_: forge, provider, backend
 
 **Driver**:
-The part of the issues pane that speaks to one **Tracker** through its CLI (`gh` or `glab`): it fetches the issues and labels, recognizes the agent's issue commands and words the errors.
+The part of the issues pane that speaks to one **Tracker** through its CLI (`gh` or `glab`): it fetches the issues, labels and **Merge requests**, recognizes the agent's issue and merge request commands and words the errors.
 _Avoid_: adapter, client
 
 **Merge request**:
