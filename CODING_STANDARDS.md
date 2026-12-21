@@ -17,7 +17,7 @@ Example: `runAction` in `plugins/gitlab-issues/hooks/register.tsx`.
 
 ## Mocks use the engine's real types
 
-A test mock types its fields with the engine's own type, imported from `claude-code`. Don't simplify it (`isBusy: boolean`) or copy the union by hand. The typecheck then flags every value the engine has, including new ones.
+A test mock types its fields with the engine's own type, imported from `claude-code`. Don't simplify it (`isBusy: boolean`) or copy the union by hand. The mock then accepts every value the engine has, new ones included, and the typecheck fails when a value it uses is removed or renamed.
 
 ```ts
 import type { SessionState } from 'claude-code'
@@ -37,3 +37,5 @@ A UI test loops over every surface the mod supports, listed once in a `SURFACES`
 const SURFACES = ['terminal', 'desktop'] as const
 for (const surface of SURFACES) { /* mount and assert */ }
 ```
+
+The exception is a test whose assertions differ on each surface, such as `row chips` in `plugins/gitlab-issues/tests/gitlab-issues.test.tsx`. It mounts each surface by name and asserts what that surface paints.
