@@ -1,7 +1,19 @@
 import { atom, read, update } from 'claude-code'
 import type { ElementTable, EngineInterface, PluginOptions, Register, RenderChildren, SessionLoadInput, Timer } from 'claude-code'
 
-import type { BranchState, Issue, Label, MergeRequest, MergeRequestFilter, MergeRequestPages, Roles, Snapshot, TrackerName } from '../types'
+import type {
+  BranchState,
+  Issue,
+  Label,
+  MergeRequest,
+  MergeRequestFilter,
+  MergeRequestPages,
+  Pipeline,
+  PipelineState,
+  Roles,
+  Snapshot,
+  TrackerName,
+} from '../types'
 import { DEFAULT_ROLES, PAGE_SIZE, resolveConfig, resolveDriver, wordOf } from './drivers'
 import type { Config, Driver, Run } from './drivers'
 import { align, changesBranch, describe, pull, readBranch } from './git'
@@ -31,11 +43,27 @@ const actionsOf = (roles: Roles) => [
 ]
 type Action = ReturnType<typeof actionsOf>[number]
 const slash = (action: Action, number: number) => `/${action.command.split(':')[1]} #${number}`
-// Each tracker's own words for a merge request; GitLab's before the first refresh names the tracker.
-const WORDS: Record<TrackerName, { title: string; noun: string; sigil: string }> = {
-  github: { title: 'Pull requests', noun: 'pull requests', sigil: '#' },
-  gitlab: { title: 'Merge requests', noun: 'merge requests', sigil: '!' },
+// Each tracker's own words (GitHub's Actions stays in the UI: Action names the skill buttons); GitLab's before the first refresh.
+const WORDS: Record<
+  TrackerName,
+  { title: string; noun: string; sigil: string; pipelines: string; pipelineNoun: string; pipelineSigil: string }
+> = {
+  github: { title: 'Pull requests', noun: 'pull requests', sigil: '#', pipelines: 'Actions', pipelineNoun: 'action runs', pipelineSigil: '' },
+  gitlab: { title: 'Merge requests', noun: 'merge requests', sigil: '!', pipelines: 'Pipelines', pipelineNoun: 'pipelines', pipelineSigil: '#' },
 }
+const BLUE = '#82aaff'
+const LIGHT_GREY = '#a0a0a0'
+// Canceled and skipped are greys, as nothing went wrong in them.
+const STATES: Record<PipelineState, { icon: string; color: string }> = {
+  running: { icon: '◐', color: BLUE },
+  waiting: { icon: '○', color: AMBER },
+  passed: { icon: '✓', color: TONES.clean! },
+  failed: { icon: '✗', color: TONES.bad! },
+  canceled: { icon: '⊘', color: GREY },
+  skipped: { icon: '»', color: LIGHT_GREY },
+}
+// The states still under way, which the tab label counts.
+const isActive = (one: Pipeline) => one.state === 'running' || one.state === 'waiting'
 const FILTERS: MergeRequestFilter[] = ['open', 'merged', 'closed']
 
 const EMPTY: Snapshot = {
@@ -49,12 +77,14 @@ const EMPTY: Snapshot = {
   issuesError: null,
   mergeRequests: null,
   mergeRequestsError: null,
+  pipelines: null,
+  pipelinesError: null,
   roles: DEFAULT_ROLES,
   tracker: null,
   defaultBranch: null,
 }
 const snapshot = atom({ plugin: 'issues', key: 'snapshot' } as const, EMPTY, {
-  shape: 'snapshot-4',
+  shape: 'snapshot-5',
 })
 const filter = atom({ plugin: 'issues', key: 'filter' } as const, null)
 const nextCheckAt = atom({ plugin: 'issues', key: 'nextCheckAt' } as const, 0)
@@ -151,7 +181,7 @@ const fetchOnce = async ($: EngineInterface, trigger: string) => {
   const driver = await resolveDriver(tracker, run)
   current = driver
   try {
-    const { project, defaultBranch, issues: got, mergeRequests: open } = await driver.fetch(run)
+    const { project, defaultBranch, issues: got, mergeRequests: open, pipelines } = await driver.fetch(run)
     const { tracker: before } = await read($, snapshot)
     await update($, snapshot, prev => {
       // another tracker's lists are no baseline for "new", nor worth showing beside an error
@@ -173,6 +203,8 @@ const fetchOnce = async ($: EngineInterface, trigger: string) => {
         project,
         mergeRequests: open.ok ? open.value : same ? prev.mergeRequests : null,
         mergeRequestsError: open.ok ? null : open.error,
+        pipelines: pipelines.ok ? pipelines.value : same ? prev.pipelines : null,
+        pipelinesError: pipelines.ok ? null : pipelines.error,
         at,
         trigger,
         error: null,
@@ -555,21 +587,27 @@ export const register: Register = (on, options) => {
         {isSelected ? <Text inverse bold>{` ${label} `}</Text> : <Text dimColor>{label}</Text>}
       </Button>
     )
-    // A failing source's tab says so with !, in place of a count.
-    const tabLabel = (title: string, list: unknown[] | null, error: string | null) =>
-      error !== null ? `${title} !` : list === null ? title : `${title} ${list.length}`
+    // A failing source's tab says so with !, in place of a count; an empty count shows the title alone.
+    const tabLabel = (title: string, error: string | null, count: string) =>
+      error !== null ? `${title} !` : count === '' ? title : `${title} ${count}`
+    const countOf = (list: unknown[] | null) => (list === null ? '' : String(list.length))
+    // Pipelines count only those under way, and show no count when none are.
+    const active = (snap.pipelines ?? []).filter(isActive).length
+    const pipelinesLabel = tabLabel(words.pipelines, snap.pipelinesError, active === 0 ? '' : `● ${active}`)
     const tabs = (
       <Box flexWrap="wrap" columnGap={1}>
-        {choice('tab:issues', tabLabel('Issues', snap.issues, snap.issuesError), selectedTab === 'issues', () =>
+        {choice('tab:issues', tabLabel('Issues', snap.issuesError, countOf(snap.issues)), selectedTab === 'issues', () =>
           update($, tab, () => 'issues'),
         )}
         <Text dimColor>·</Text>
         {choice(
           'tab:mergeRequests',
-          tabLabel(words.title, snap.mergeRequests, snap.mergeRequestsError),
+          tabLabel(words.title, snap.mergeRequestsError, countOf(snap.mergeRequests)),
           selectedTab === 'mergeRequests',
           () => update($, tab, () => 'mergeRequests'),
         )}
+        <Text dimColor>·</Text>
+        {choice('tab:pipelines', pipelinesLabel, selectedTab === 'pipelines', () => update($, tab, () => 'pipelines'))}
       </Box>
     )
     const withTabs = (body: RenderChildren) =>
@@ -618,6 +656,55 @@ export const register: Register = (on, options) => {
         </Box>
       </Box>
     )
+
+    // ↗ and the id in one Link, so either opens the pipeline; its branch opens the open merge request from it, if any.
+    const pipelineCard = (one: Pipeline) => {
+      const look = STATES[one.state]
+      const from = snap.mergeRequests?.find(mr => mr.sourceBranch === one.branch)
+      const branchText = <Text color={TONES.branch}>{one.branch}</Text>
+      return (
+        <Box flexDirection="column" borderStyle="round" borderColor={GREY} borderDimColor paddingX={1}>
+          <Box gap={1}>
+            <Box flexShrink={0} gap={1}>
+              <Text color={look.color} bold>{`${look.icon} ${one.state}`}</Text>
+              {one.trackerState !== null && <Text dimColor>{one.trackerState}</Text>}
+            </Box>
+            <Box flexShrink={0}>
+              <Link href={one.url}>
+                <Text color={AMBER} bold>{`↗ ${words.pipelineSigil}${one.id}`}</Text>
+              </Link>
+            </Box>
+            {one.workflow !== null && (
+              <Box flexGrow={1} flexShrink={1}>
+                <Text bold wrap="wrap">
+                  {one.workflow}
+                </Text>
+              </Box>
+            )}
+          </Box>
+          {one.commit !== null && <Text wrap="wrap">{one.commit}</Text>}
+          <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>
+            <Box flexShrink={1}>{from ? <Link href={from.url}>{branchText}</Link> : branchText}</Box>
+            <Box flexShrink={0}>
+              <Text dimColor>{age(now - Date.parse(one.updatedAt))}</Text>
+            </Box>
+          </Box>
+        </Box>
+      )
+    }
+
+    if (selectedTab === 'pipelines') {
+      const pipelines = snap.pipelines
+      return withTabs(
+        snap.pipelinesError !== null ? (
+          <Text color="error">{snap.pipelinesError}</Text>
+        ) : pipelines === null ? (
+          <Text dimColor>{`Loading ${words.pipelineNoun}…`}</Text>
+        ) : (
+          list(pipelines.length === 0 ? <Text dimColor>{`No ${words.pipelineNoun}.`}</Text> : pipelines.map(pipelineCard))
+        ),
+      )
+    }
 
     if (selectedTab === 'mergeRequests') {
       const filters = (

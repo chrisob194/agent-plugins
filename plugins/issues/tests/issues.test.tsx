@@ -165,6 +165,66 @@ const asGitlabMr = (one: MrFixture) => ({
 const history = (state: MergeRequestFilter, n: number, from: number) =>
   Array.from({ length: n }, (_, i) => mr(from + i, `${state} change ${from + i}`, `topic-${from + i}`, { state, age: (i + 1) * DAY }))
 
+// A pipeline as each tracker words its state: GitLab's status, GitHub's status and conclusion.
+type PipelineFixture = {
+  id: number
+  branch: string
+  age: number
+  gitlab: string
+  github: [status: string, conclusion: string]
+  workflow: string
+  commit: string
+}
+const pipeline = (id: number, branch: string, gitlab: string, github: [string, string], age: number): PipelineFixture => ({
+  id,
+  branch,
+  age,
+  gitlab,
+  github,
+  workflow: 'CI',
+  commit: `Commit on ${branch}`,
+})
+// #901 runs on the source branch of the open #12; two are running or waiting.
+const PIPELINES = [
+  pipeline(901, '40-empty-config', 'running', ['in_progress', ''], HOUR),
+  pipeline(900, 'main', 'success', ['completed', 'success'], 2 * HOUR),
+  pipeline(899, 'feature-y', 'manual', ['waiting', ''], 3 * HOUR),
+  pipeline(898, 'main', 'failed', ['completed', 'timed_out'], DAY),
+]
+const PIPELINE_URL = {
+  github: (id: number) => `https://github.com/team/my-project/actions/runs/${id}`,
+  gitlab: (id: number) => `https://gitlab.example.com/team/my-project/-/pipelines/${id}`,
+}
+const asGitlabPipeline = (one: PipelineFixture) => ({
+  id: one.id,
+  iid: one.id - 800,
+  project_id: 1,
+  sha: 'a1b2c3',
+  ref: one.branch,
+  status: one.gitlab,
+  source: 'push',
+  created_at: new Date(NOW - one.age - HOUR).toISOString(),
+  updated_at: new Date(NOW - one.age).toISOString(),
+  web_url: PIPELINE_URL.gitlab(one.id),
+})
+const asGithubRun = (one: PipelineFixture) => ({
+  databaseId: one.id,
+  status: one.github[0],
+  conclusion: one.github[1],
+  headBranch: one.branch,
+  url: PIPELINE_URL.github(one.id),
+  workflowName: one.workflow,
+  displayTitle: one.commit,
+  createdAt: new Date(NOW - one.age - HOUR).toISOString(),
+  updatedAt: new Date(NOW - one.age).toISOString(),
+})
+// What gh run list or the GitLab pipelines endpoint answers: the first ones, as many as asked.
+const pipelinesAnswer = (world: World, cli: string, argv: string[]) => {
+  if (cli === 'gh') return world.pipelines.slice(0, Number(argv[argv.indexOf('--limit') + 1])).map(asGithubRun)
+  const query = new URLSearchParams(String(argv[2]).split('?')[1])
+  return world.pipelines.slice(0, Number(query.get('per_page') ?? 20)).map(asGitlabPipeline)
+}
+
 // The local clone as git answers it.
 type Git = {
   // false outside a git repo
@@ -205,6 +265,12 @@ type World = {
   mergeRequestsFailure?: string
   // every merge requests call's argv
   mergeRequestCalls: string[][]
+  // newest first
+  pipelines: PipelineFixture[]
+  // stderr of the pipelines call alone
+  pipelinesFailure?: string
+  // every pipelines call's argv
+  pipelineCalls: string[][]
   // stderr of a failing CLI, 'missing' when it cannot start, 'timeout' when it hangs
   failure?: string
   // resolves a held issues call, when set
@@ -340,6 +406,7 @@ const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
     if (world.failure === 'timeout') return { deny: `${cli} timed out after 60000 ms` }
     const isIssues = cli === 'gh' ? noun === 'issue' : String(argv[2]).includes('/issues')
     const isMergeRequests = cli === 'gh' ? noun === 'pr' : String(argv[2]).includes('/merge_requests')
+    const isPipelines = cli === 'gh' ? noun === 'run' : String(argv[2]).includes('/pipelines')
     if (isIssues) {
       world.issueCalls += 1
       await world.hold
@@ -350,6 +417,11 @@ const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
       world.mergeRequestCalls.push(argv)
       if (world.mergeRequestsFailure !== undefined) return failed(world.mergeRequestsFailure)
       return ok(mergeRequestsAnswer(world, cli!, argv))
+    }
+    if (isPipelines) {
+      world.pipelineCalls.push(argv)
+      if (world.pipelinesFailure !== undefined) return failed(world.pipelinesFailure)
+      return ok(pipelinesAnswer(world, cli!, argv))
     }
     if (cli === 'gh') {
       if (noun === 'issue') return ok(world.issues.map(asGithub))
@@ -378,6 +450,8 @@ const newWorld = (tracker: Tracker = 'gitlab'): World => ({
   issues: [...ISSUES],
   mergeRequests: [...MERGE_REQUESTS],
   mergeRequestCalls: [],
+  pipelines: [...PIPELINES],
+  pipelineCalls: [],
   issueCalls: 0,
   calls: [],
   commands: [...SKILLS],
@@ -431,7 +505,7 @@ test('github: issues come from gh issue list (no pull requests), never gh api', 
 test('tracker auto: a github.com remote reads GitHub, gitlab.com and self-hosted read GitLab', async ($, on) => {
   const world = newWorld('github')
   const { clock } = await setup($, on, world)
-  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh', 'gh'])
+  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh', 'gh', 'gh'])
   for (const [remote, cli] of [
     ['git@gitlab.com:team/my-project.git', 'glab'],
     ['ssh://git@git.corp.example:2222/team/my-project.git', 'glab'],
@@ -451,52 +525,52 @@ test('tracker auto with no remote falls back to GitLab', async ($, on) => {
   const world = newWorld()
   world.remote = null
   await setup($, on, world)
-  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab'])
+  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab', 'glab'])
 })
 
 test('an explicit tracker in the merged settings wins over the remote', async ($, on) => {
   const world = newWorld('github')
   world.pluginConfigs = withOptions({ tracker: 'gitlab' })
   await setup($, on, world)
-  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab'])
+  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab', 'glab'])
 })
 
 test('the tracker option given at load applies when the settings hold none', { options: { tracker: 'github' } }, async ($, on) => {
   const world = newWorld('gitlab')
   await setup($, on, world)
-  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh', 'gh'])
+  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh', 'gh', 'gh'])
 })
 
 test('a settings change mid-session applies at the next refresh', async ($, on) => {
   const world = newWorld('github')
   const { clock } = await setup($, on, world)
-  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh', 'gh'])
+  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh', 'gh', 'gh'])
   world.pluginConfigs = withOptions({ tracker: 'gitlab' })
   world.calls = []
   await clock.advance(61_000)
   await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
   await clock.settle()
-  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab'])
+  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab', 'glab'])
 })
 
 test('an option removed from the settings mid-session falls back to its default, not the load-time value', { options: { tracker: 'gitlab' } }, async ($, on) => {
   const world = newWorld('github')
   world.pluginConfigs = withOptions({ tracker: 'gitlab' })
   const { clock } = await setup($, on, world)
-  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab'])
+  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab', 'glab'])
   world.pluginConfigs = withOptions({})
   world.calls = []
   await clock.advance(61_000)
   await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
   await clock.settle()
-  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh', 'gh'])
+  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh', 'gh', 'gh'])
 })
 
 test('a --plugin-dir key (issues@inline) is read too', async ($, on) => {
   const world = newWorld('github')
   world.pluginConfigs = { 'other@agent-plugins': { options: { tracker: 'github' } }, 'issues@inline': { options: { tracker: 'gitlab' } } }
   await setup($, on, world)
-  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab'])
+  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab', 'glab'])
 })
 
 test('separators never wrap: one fixed rule clipped by a one-row box, at any width', async ($, on) => {
@@ -729,8 +803,11 @@ const RECOGNIZED = {
       'gh api repos/team/my-project/pulls/3/reviews',
       'git push -u origin 5-fix',
       'git -C /repo push',
+      'gh run list',
+      'gh run watch 123',
+      'gh api repos/team/my-project/actions/runs',
     ],
-    no: ['glab issue list', 'glab mr list', 'gh repo view', 'gh api repos/team/my-project/commits', 'echo high issue', 'git status', 'echo git pushed'],
+    no: ['glab issue list', 'glab mr list', 'glab ci status', 'gh repo view', 'gh api repos/team/my-project/commits', 'echo high issue', 'git status', 'echo git pushed'],
   },
   gitlab: {
     yes: [
@@ -741,8 +818,12 @@ const RECOGNIZED = {
       'glab mr create --fill',
       'glab api projects/:id/merge_requests/3/notes',
       'git push',
+      'glab ci status',
+      'glab ci view',
+      'glab pipeline list',
+      'glab api projects/:id/pipelines/3/jobs',
     ],
-    no: ['gh issue list', 'gh pr list', 'glab repo view', 'glab api projects/:id/pipelines', 'git commit -m push'],
+    no: ['gh issue list', 'gh pr list', 'gh run list', 'glab repo view', 'glab api projects/:id/repository/commits', 'git commit -m push'],
   },
 }
 
@@ -1307,7 +1388,7 @@ for (const tracker of TRACKERS)
   test(`${tracker}: a refresh makes one tracker call more than the issues alone, for the open ${MR_WORDS[tracker].noun}`, async ($, on) => {
     const world = newWorld(tracker)
     await setup($, on, world)
-    expect(world.calls).toHaveLength(4)
+    expect(world.calls).toHaveLength(4 + 1)
     expect(world.mergeRequestCalls).toEqual([
       tracker === 'github'
         ? ['gh', 'pr', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title,url,isDraft,mergeable,headRefName,author,updatedAt,closingIssuesReferences']
@@ -1540,3 +1621,240 @@ test('a tracker change drops the loaded pages and goes back to open, never loadi
     await ui.unmount()
   }
 })
+
+// The tracker's own words for a pipeline.
+const PIPELINE_WORDS = {
+  github: { title: 'Actions', noun: 'action runs', sigil: '' },
+  gitlab: { title: 'Pipelines', noun: 'pipelines', sigil: '#' },
+}
+const PIPELINE_ARGV = {
+  github: ['gh', 'run', 'list', '--limit', '20', '--json', 'databaseId,status,conclusion,headBranch,url,workflowName,displayTitle,createdAt,updatedAt'],
+  gitlab: ['glab', 'api', 'projects/:id/pipelines?order_by=id&sort=desc&per_page=20'],
+}
+// A pipeline row's state: icon and normalized word, one Text.
+const STATE_TEXT = /^[◐○✓✗⊘»] [a-z]+$/
+// A row's dimmed tracker word: lowercase letters and underscores only, unlike every other dimmed text of the tab.
+const trackerWords = async (ui: Mounted) =>
+  (await ui.findAll({ type: 'Text', text: /^[a-z_]+$/ })).filter(one => one.props.dimColor === true).map(one => (one as Found).text)
+
+for (const tracker of TRACKERS)
+  test(`${tracker}: the third tab reads ${PIPELINE_WORDS[tracker].title}, counting only the running and waiting`, async ($, on) => {
+    const world = newWorld(tracker)
+    const { clock } = await setup($, on, world)
+    const { title } = PIPELINE_WORDS[tracker]
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...PANE, surface })
+      expect((await ui.find({ type: 'Text', text: exactly(`${title} ● 2`) }))?.props.dimColor).toBe(true)
+      await ui.press({ key: 'tab:pipelines' })
+      expect((await ui.find({ type: 'Text', text: exactly(` ${title} ● 2 `) }))?.props.inverse).toBe(true)
+      await ui.press({ key: 'tab:issues' })
+      await ui.unmount()
+    }
+    // none running or waiting: the word alone
+    world.pipelines = PIPELINES.filter(one => one.gitlab === 'success' || one.gitlab === 'failed')
+    await $.tool.call({ tool: 'Bash', command: `${CLI[tracker]} issue list` })
+    await clock.settle()
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...PANE, surface })
+      expect(await ui.find({ type: 'Text', text: exactly(title) })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: new RegExp(`^${title} ●`) })).toBeUndefined()
+      await ui.unmount()
+    }
+  })
+
+for (const tracker of TRACKERS)
+  test(`${tracker}: a refresh makes one tracker call more for the latest ${PIPELINE_WORDS[tracker].noun}, of every branch`, async ($, on) => {
+    const world = newWorld(tracker)
+    await setup($, on, world)
+    expect(world.calls).toHaveLength(4 + 1)
+    expect(world.pipelineCalls).toEqual([PIPELINE_ARGV[tracker]])
+  })
+
+for (const tracker of TRACKERS)
+  test(`${tracker}: the tab lists at most 20 ${PIPELINE_WORDS[tracker].noun}, newest first`, async ($, on) => {
+    const world = newWorld(tracker)
+    world.pipelines = Array.from({ length: 25 }, (_, i) => pipeline(1000 - i, 'main', 'success', ['completed', 'success'], (i + 1) * HOUR))
+    await setup($, on, world)
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...PANE, surface })
+      await ui.press({ key: 'tab:pipelines' })
+      const links = await ui.findAll({ type: 'Link' })
+      expect(links.map(one => shown(one))).toEqual(world.pipelines.slice(0, 20).map(one => `↗ ${PIPELINE_WORDS[tracker].sigil}${one.id}`))
+      await ui.press({ key: 'tab:issues' })
+      await ui.unmount()
+    }
+  })
+
+for (const tracker of TRACKERS)
+  test(`${tracker}: each ${PIPELINE_WORDS[tracker].noun.slice(0, -1)} row links ↗ and its id to its page, its branch to an open merge request, with state and age`, async ($, on) => {
+    await setup($, on, newWorld(tracker))
+    const { sigil } = PIPELINE_WORDS[tracker]
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...PANE, surface })
+      await ui.press({ key: 'tab:pipelines' })
+      const links = await ui.findAll({ type: 'Link' })
+      expect(links.map(one => [shown(one), one.props.href])).toEqual([
+        [`↗ ${sigil}901`, PIPELINE_URL[tracker](901)],
+        ['40-empty-config', MR_URL[tracker](12)],
+        [`↗ ${sigil}900`, PIPELINE_URL[tracker](900)],
+        [`↗ ${sigil}899`, PIPELINE_URL[tracker](899)],
+        [`↗ ${sigil}898`, PIPELINE_URL[tracker](898)],
+      ])
+      // a branch with no open merge request is plain text
+      expect(await ui.find({ type: 'Text', text: exactly('feature-y') })).toBeDefined()
+      expect((await ui.findAll({ type: 'Text', text: STATE_TEXT })).map(one => one.text)).toEqual([
+        '◐ running',
+        '✓ passed',
+        '○ waiting',
+        '✗ failed',
+      ])
+      expect(await ui.find({ type: 'Text', text: exactly('1h') })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: exactly('1d') })).toBeDefined()
+      // GitHub's list names the workflow and the commit; GitLab's has neither
+      expect(await ui.findAll({ type: 'Text', text: exactly('CI') })).toHaveLength(tracker === 'github' ? 4 : 0)
+      expect(await ui.find({ type: 'Text', text: exactly('Commit on main') })).toEqual(tracker === 'github' ? expect.anything() : undefined)
+      await ui.press({ key: 'tab:issues' })
+      await ui.unmount()
+    }
+  })
+
+test('the six states each have their own icon and color', async ($, on) => {
+  const world = newWorld('gitlab')
+  world.pipelines = ['running', 'pending', 'success', 'failed', 'canceled', 'skipped'].map((status, i) =>
+    pipeline(500 - i, 'main', status, ['completed', 'success'], HOUR),
+  )
+  await setup($, on, world)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'tab:pipelines' })
+    const states = await ui.findAll({ type: 'Text', text: STATE_TEXT })
+    expect(states.map(one => one.text)).toEqual(['◐ running', '○ waiting', '✓ passed', '✗ failed', '⊘ canceled', '» skipped'])
+    expect(new Set(states.map(one => one.props.color)).size).toBeGreaterThanOrEqual(5)
+    await ui.press({ key: 'tab:issues' })
+    await ui.unmount()
+  }
+})
+
+// Each tracker state, its normalized state, and the tracker's word shown beside it when it says more.
+const STATE_MAP = {
+  gitlab: [
+    ['running', 'running', null],
+    ['preparing', 'running', 'preparing'],
+    ['created', 'waiting', 'created'],
+    ['waiting_for_resource', 'waiting', 'waiting_for_resource'],
+    ['pending', 'waiting', 'pending'],
+    ['manual', 'waiting', 'manual'],
+    ['scheduled', 'waiting', 'scheduled'],
+    ['success', 'passed', null],
+    ['failed', 'failed', null],
+    ['canceled', 'canceled', null],
+    ['skipped', 'skipped', null],
+    ['something_new', 'waiting', 'something_new'],
+  ],
+  github: [
+    ['in_progress', 'running', null],
+    ['queued', 'waiting', 'queued'],
+    ['waiting', 'waiting', null],
+    ['pending', 'waiting', 'pending'],
+    ['requested', 'waiting', 'requested'],
+    ['success', 'passed', null],
+    ['failure', 'failed', null],
+    ['timed_out', 'failed', 'timed_out'],
+    ['startup_failure', 'failed', 'startup_failure'],
+    ['action_required', 'failed', 'action_required'],
+    ['cancelled', 'canceled', null],
+    ['skipped', 'skipped', null],
+    ['neutral', 'skipped', 'neutral'],
+    ['stale', 'skipped', 'stale'],
+    ['something_new', 'waiting', 'something_new'],
+  ],
+} as const
+// GitHub's in-flight states are statuses; its finished ones are conclusions of a completed run.
+const GITHUB_STATUSES = ['in_progress', 'queued', 'waiting', 'pending', 'requested']
+
+for (const tracker of TRACKERS)
+  test(`${tracker}: every tracker state maps to its normalized state; an unknown one shows as waiting with its word`, async ($, on) => {
+    const world = newWorld(tracker)
+    world.pipelines = STATE_MAP[tracker].map(([raw], i) =>
+      pipeline(700 - i, 'main', raw, GITHUB_STATUSES.includes(raw) ? [raw, ''] : ['completed', raw], HOUR),
+    )
+    await setup($, on, world)
+    const icon = { running: '◐', waiting: '○', passed: '✓', failed: '✗', canceled: '⊘', skipped: '»' }
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...PANE, surface })
+      await ui.press({ key: 'tab:pipelines' })
+      expect((await ui.findAll({ type: 'Text', text: STATE_TEXT })).map(one => one.text)).toEqual(
+        STATE_MAP[tracker].map(([, state]) => `${icon[state]} ${state}`),
+      )
+      expect(await trackerWords(ui)).toEqual(STATE_MAP[tracker].flatMap(([, , word]) => (word === null ? [] : [word])))
+      await ui.press({ key: 'tab:issues' })
+      await ui.unmount()
+    }
+  })
+
+test('github: an unknown status of a run not completed shows as waiting with its word', async ($, on) => {
+  const world = newWorld('github')
+  world.pipelines = [pipeline(600, 'main', 'running', ['brand_new', ''], HOUR)]
+  await setup($, on, world)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'tab:pipelines' })
+    expect((await ui.findAll({ type: 'Text', text: STATE_TEXT })).map(one => one.text)).toEqual(['○ waiting'])
+    expect(await trackerWords(ui)).toEqual(['brand_new'])
+    await ui.press({ key: 'tab:issues' })
+    await ui.unmount()
+  }
+})
+
+for (const tracker of TRACKERS)
+  test(`${tracker}: the tab says when there are no ${PIPELINE_WORDS[tracker].noun}`, async ($, on) => {
+    const world = newWorld(tracker)
+    world.pipelines = []
+    await setup($, on, world)
+    const { noun } = PIPELINE_WORDS[tracker]
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...PANE, surface })
+      await ui.press({ key: 'tab:pipelines' })
+      expect(await ui.find({ type: 'Text', text: exactly(`No ${noun}.`) })).toBeDefined()
+      await ui.press({ key: 'tab:issues' })
+      await ui.unmount()
+    }
+  })
+
+for (const tracker of TRACKERS)
+  test(`${tracker}: a failing ${PIPELINE_WORDS[tracker].noun} call leaves issues and ${MR_WORDS[tracker].noun} working and marks its own tab with !`, async ($, on) => {
+    const world = newWorld(tracker)
+    world.pipelinesFailure = 'HTTP 403: Resource not accessible by integration'
+    await setup($, on, world)
+    const { title } = PIPELINE_WORDS[tracker]
+    const message = `${tracker === 'github' ? 'GitHub' : 'GitLab'} API error: HTTP 403: Resource not accessible by integration`
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...PANE, surface })
+      expect(await ui.find({ type: 'Text', text: exactly(' Issues 3 ') })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: exactly(`${MR_WORDS[tracker].title} 3`) })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: exactly(`${title} !`) })).toBeDefined()
+      expect(await leaf(ui, '#40')).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: message })).toBeUndefined()
+      await ui.press({ key: 'tab:mergeRequests' })
+      expect(await ui.findAll({ type: 'Link' })).toHaveLength(3)
+      await ui.press({ key: 'tab:pipelines' })
+      expect(await ui.find({ type: 'Text', text: message })).toBeDefined()
+      await ui.press({ key: 'tab:issues' })
+      await ui.unmount()
+    }
+  })
+
+for (const tracker of TRACKERS)
+  test(`${tracker}: the agent's ${CLI[tracker]} CI command refreshes the ${PIPELINE_WORDS[tracker].noun}`, async ($, on) => {
+    const world = newWorld(tracker)
+    const { clock } = await setup($, on, world)
+    world.pipelines = [pipeline(902, 'main', 'running', ['in_progress', ''], 0), ...PIPELINES]
+    await $.tool.call({ tool: 'Bash', command: tracker === 'github' ? 'gh run list' : 'glab ci status' })
+    await clock.settle()
+    expect(world.pipelineCalls).toHaveLength(2)
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...PANE, surface })
+      expect(await ui.find({ type: 'Text', text: exactly(`${PIPELINE_WORDS[tracker].title} ● 3`) })).toBeDefined()
+      await ui.unmount()
+    }
+  })
