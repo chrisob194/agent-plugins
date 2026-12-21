@@ -255,18 +255,19 @@ const refresh = async ($: EngineInterface, trigger: string) => {
 // The one periodic check: a session swap restarts it, so each /clear never adds one.
 let ticker: Timer | undefined
 
-// Refreshes now and plans the timed checks from now, under the session $ is bound to.
+// Writes through $, so nextCheckAt lands in the session bound now, the one the pane reads.
 const startChecks = async ($: EngineInterface, everyMs: number, trigger: string) => {
   const planNext = async () => {
     const now = await $.clock.now()
     await update($, nextCheckAt, () => now + everyMs)
   }
+  // swapped before any await, so two overlapping starts never leave two timers
   ticker?.cancel()
-  await planNext()
   ticker = $.clock.every(everyMs, () => {
     void planNext()
     void refresh($, 'timed check')
   })
+  await planNext()
   void refresh($, trigger)
 }
 
@@ -291,7 +292,7 @@ export const register: Register = (on, options) => {
   // No session.start follows a swap, and the new session's state starts empty.
   on('session.load', async ($, e, next) => {
     const swapped = await next(e)
-    if (swapped.skip === undefined) await startChecks($, everyMs, swapTrigger(e))
+    if (swapped.id !== undefined) await startChecks($, everyMs, swapTrigger(e))
     return swapped
   })
 

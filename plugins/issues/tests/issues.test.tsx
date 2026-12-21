@@ -675,8 +675,7 @@ test('a refused session swap triggers no refresh', async ($, on) => {
   expect(world.issueCalls).toBe(1)
 })
 
-// The kit cannot bind a new session (an { id } is core's alone), so the restart a swap
-// runs is exercised through session.start, which runs the same one.
+// shortcut: the kit cannot mint a session.load { id }, so the swap's restart runs via session.start; revisit when it can
 test('restarting the checks leaves one timer: one timed fetch per interval', { options: { refreshMinutes: 2 } }, async ($, on) => {
   const world = newWorld()
   const { clock } = await setup($, on, world)
@@ -689,7 +688,12 @@ test('restarting the checks leaves one timer: one timed fetch per interval', { o
   for (const surface of SURFACES) {
     const pane = await $.ui.mount({ ...PANE, surface })
     expect(await pane.find({ type: 'Text', text: /next check in 2 min/ })).toBeDefined()
+    expect(await pane.find({ type: 'Text', text: /Loading open issues/ })).toBeUndefined()
+    expect(await leaf(pane, '#40')).toBeDefined()
     await pane.unmount()
+    const band = await $.ui.mount({ ...BAND, surface })
+    expect(await band.find({ type: 'Text', text: exactly('3 open') })).toBeDefined()
+    await band.unmount()
   }
   // the timed check runs when the footer said, once, and not at the first timer's tick
   await clock.advance(2 * 60_000 - 1)
