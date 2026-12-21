@@ -76,7 +76,7 @@ type World = {
   issueCalls: number
   // the commands $.command.list() answers
   commands: string[]
-  isBusy: boolean
+  status: 'busy' | 'waiting' | 'idle'
   // the command whose run rejects, when set
   failing?: string
 }
@@ -91,12 +91,12 @@ const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
     value: world.commands.map(name => ({ name, description: '', source: 'plugin' as const })),
   }))
   on('command.run', (_, e) => {
-    // a skipped hook leaves the call unanswered, so $.command.run rejects
+    // a throwing hook is skipped, the call goes unanswered, so $.command.run rejects
     if (e.command === world.failing) throw new Error(`${e.command} broke`)
     runs.push(`/${e.command} ${e.args}`.trim())
     return { text: '' }
   })
-  on('session.info', () => ({ value: { state: { status: world.isBusy ? 'busy' : 'idle' } } as SessionInfo }))
+  on('session.info', () => ({ value: { state: { status: world.status } } as SessionInfo }))
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
     return { value: undefined }
@@ -147,7 +147,7 @@ const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
 }
 
 const SKILLS = ['mattpocock-skills:triage', 'mattpocock-skills:implement', 'mattpocock-skills:wayfinder']
-const newWorld = (): World => ({ issues: [...ISSUES], issueCalls: 0, commands: [...SKILLS], isBusy: false })
+const newWorld = (): World => ({ issues: [...ISSUES], issueCalls: 0, commands: [...SKILLS], status: 'idle' })
 
 test('each issue is a card: bold amber number, bold title, chips and compact age', async ($, on) => {
   await setup($, on, newWorld())
@@ -445,14 +445,16 @@ test('a card gets the action button of its first label that has one; others get 
   }
 })
 
-test('no action button when the skill is not among the commands', async ($, on) => {
+test('no action button when the first actionable label\'s skill is not among the commands', async ($, on) => {
   const world = newWorld()
+  world.issues = [...ISSUES, issue(50, 'Map the export rewrite', ['wayfinder:map', 'needs-triage'], DAY)]
   world.commands = ['mattpocock-skills:triage']
   await setup($, on, world)
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect(await ui.find({ type: 'Text', text: '▶ Triage' })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: '▶ Implement' })).toBeUndefined()
+    expect(await ui.findAll({ type: 'Text', text: '▶ Triage' })).toHaveLength(1)
     await ui.unmount()
   }
 })
@@ -483,17 +485,18 @@ test('Clear and run clears the session, then runs the skill on the issue', async
   await ui.unmount()
 })
 
-test('during a turn the run is refused with a toast, not queued', async ($, on) => {
-  const world = newWorld()
-  const { runs, toasts } = await setup($, on, world)
-  world.isBusy = true
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.press({ key: 'action:40' })
-  await ui.press({ key: 'run:40' })
-  expect(runs).toEqual([])
-  expect(toasts).toEqual(['Claude is working: run /implement #40 again when the turn ends.'])
-  await ui.unmount()
-})
+for (const status of ['busy', 'waiting'] as const)
+  test(`while the session is ${status} the run is refused with a toast, not queued`, async ($, on) => {
+    const world = newWorld()
+    const { runs, toasts } = await setup($, on, world)
+    world.status = status
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await ui.press({ key: 'action:40' })
+    await ui.press({ key: 'run:40' })
+    expect(runs).toEqual([])
+    expect(toasts).toEqual(['Claude is working: run /implement #40 again when the turn ends.'])
+    await ui.unmount()
+  })
 
 test('a failing command shows its error as a toast', async ($, on) => {
   const world = newWorld()

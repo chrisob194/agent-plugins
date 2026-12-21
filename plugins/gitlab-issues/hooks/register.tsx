@@ -17,6 +17,7 @@ const ACTIONS = [
   { label: 'wayfinder:map', button: 'Wayfind', command: 'mattpocock-skills:wayfinder' },
 ]
 type Action = (typeof ACTIONS)[number]
+const slash = (action: Action, iid: number) => `/${action.command.split(':')[1]} #${iid}`
 
 const EMPTY: Snapshot = {
   project: '',
@@ -37,9 +38,9 @@ const confirming = atom({ plugin: 'gitlab-issues', key: 'confirming' } as const,
 
 const runAction = async ($: EngineInterface, action: Action, iid: number) => {
   await update($, confirming, () => null)
-  const shown = `/${action.command.split(':')[1]} #${iid}`
-  // $.command.run would queue behind the turn: refuse instead.
-  if ((await $.session.info()).state?.status === 'busy') {
+  const shown = slash(action, iid)
+  // $.command.run would queue until idle (a turn, or a prompt waiting mid-turn): refuse instead.
+  if ((await $.session.info()).state?.status !== 'idle') {
     await $.ui.toast(`Claude is working: run ${shown} again when the turn ends.`)
     return
   }
@@ -317,7 +318,7 @@ export const register: Register = (on, options) => {
     const selected = await read($, filter)
     const nextAt = await read($, nextCheckAt)
     const now = await $.clock.now()
-    const asking = await read($, confirming)
+    const confirmingIid = await read($, confirming)
     const commands = new Set((await $.command.list()).map(one => one.name))
     const isTerminal = e.surface === 'terminal'
     // A rule that never wraps: a line wider than any pane, clipped by its one-row box.
@@ -424,9 +425,8 @@ export const register: Register = (on, options) => {
 
     const card = (one: Issue) => {
       const isNew = snap.newIids.includes(one.iid)
-      const action = one.labels
-        .map(name => ACTIONS.find(a => a.label === name))
-        .find(a => a !== undefined && commands.has(a.command))
+      const first = one.labels.map(name => ACTIONS.find(a => a.label === name)).find(a => a !== undefined)
+      const action = first && commands.has(first.command) ? first : undefined
       return (
         <Box
           flexDirection="column"
@@ -446,15 +446,15 @@ export const register: Register = (on, options) => {
                 new
               </Text>
             )}
-            {action && asking !== one.iid && (
+            {action && confirmingIid !== one.iid && (
               <Button key={`action:${one.iid}`} variant="primary" onPress={() => update($, confirming, () => one.iid)}>
                 <Text>{`▶ ${action.button}`}</Text>
               </Button>
             )}
           </Box>
-          {action && asking === one.iid && (
+          {action && confirmingIid === one.iid && (
             <Box flexWrap="wrap" columnGap={1}>
-              <Text wrap="wrap">{`Clear this session and run /${action.command.split(':')[1]} #${one.iid}?`}</Text>
+              <Text wrap="wrap">{`Clear this session and run ${slash(action, one.iid)}?`}</Text>
               <Button key={`run:${one.iid}`} variant="primary" onPress={() => runAction($, action, one.iid)}>
                 <Text>Clear and run</Text>
               </Button>
