@@ -1,8 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { ElementTable, EngineInterface, PluginOptions, Register, RenderChildren, SessionLoadInput, Timer } from 'claude-code'
 
-import type { BranchState, Issue, Label, Roles, Snapshot } from '../types'
-import { DEFAULT_ROLES, Problem, resolveConfig, resolveDriver } from './drivers'
+import type { BranchState, Issue, Label, MergeRequest, MergeRequestFilter, MergeRequestPages, Roles, Snapshot, TrackerName } from '../types'
+import { DEFAULT_ROLES, PAGE_SIZE, resolveConfig, resolveDriver, wordOf } from './drivers'
 import type { Config, Driver, Run } from './drivers'
 import { align, changesBranch, describe, pull, readBranch } from './git'
 import type { Tone } from './git'
@@ -31,6 +31,12 @@ const actionsOf = (roles: Roles) => [
 ]
 type Action = ReturnType<typeof actionsOf>[number]
 const slash = (action: Action, number: number) => `/${action.command.split(':')[1]} #${number}`
+// Each tracker's own words for a merge request; GitLab's before the first refresh names the tracker.
+const WORDS: Record<TrackerName, { title: string; noun: string; sigil: string }> = {
+  github: { title: 'Pull requests', noun: 'pull requests', sigil: '#' },
+  gitlab: { title: 'Merge requests', noun: 'merge requests', sigil: '!' },
+}
+const FILTERS: MergeRequestFilter[] = ['open', 'merged', 'closed']
 
 const EMPTY: Snapshot = {
   project: '',
@@ -40,18 +46,24 @@ const EMPTY: Snapshot = {
   at: 0,
   trigger: '',
   error: null,
+  issuesError: null,
+  mergeRequests: null,
+  mergeRequestsError: null,
   roles: DEFAULT_ROLES,
   tracker: null,
   defaultBranch: null,
 }
 const snapshot = atom({ plugin: 'issues', key: 'snapshot' } as const, EMPTY, {
-  shape: 'snapshot-3',
+  shape: 'snapshot-4',
 })
 const filter = atom({ plugin: 'issues', key: 'filter' } as const, null)
 const nextCheckAt = atom({ plugin: 'issues', key: 'nextCheckAt' } as const, 0)
 const detected = atom({ plugin: 'issues', key: 'detected' } as const, [])
 const confirming = atom({ plugin: 'issues', key: 'confirming' } as const, null)
 const branch = atom({ plugin: 'issues', key: 'branch' } as const, null)
+const tab = atom({ plugin: 'issues', key: 'tab' } as const, 'issues')
+const mergeRequestFilter = atom({ plugin: 'issues', key: 'mergeRequestFilter' } as const, 'open')
+const pages = atom({ plugin: 'issues', key: 'pages' } as const, null)
 
 // Never fetches, so it can run after every refresh and every git command of the agent.
 const rereadBranch = async ($: EngineInterface) => {
@@ -139,15 +151,28 @@ const fetchOnce = async ($: EngineInterface, trigger: string) => {
   const driver = await resolveDriver(tracker, run)
   current = driver
   try {
-    const { project, defaultBranch, issues, labels } = await driver.fetch(run)
+    const { project, defaultBranch, issues: got, mergeRequests: open } = await driver.fetch(run)
+    const { tracker: before } = await read($, snapshot)
     await update($, snapshot, prev => {
-      // another tracker's numbers are no baseline for "new"
-      const known = prev.issues && prev.tracker === driver.name && new Set(prev.issues.map(one => one.number))
+      // another tracker's lists are no baseline for "new", nor worth showing beside an error
+      const same = prev.tracker === driver.name
+      const known = same && prev.issues && new Set(prev.issues.map(one => one.number))
+      // a failed source keeps its last good list as the baseline, but its tab shows the error
+      const issues = got.ok
+        ? {
+            issues: got.value.issues,
+            labels: got.value.labels,
+            newNumbers: known ? got.value.issues.filter(one => !known.has(one.number)).map(one => one.number) : [],
+            issuesError: null,
+          }
+        : same
+          ? { issues: prev.issues, labels: prev.labels, newNumbers: prev.newNumbers, issuesError: got.error }
+          : { issues: null, labels: [], newNumbers: [], issuesError: got.error }
       return {
+        ...issues,
         project,
-        issues,
-        labels,
-        newNumbers: known ? issues.filter(one => !known.has(one.number)).map(one => one.number) : [],
+        mergeRequests: open.ok ? open.value : same ? prev.mergeRequests : null,
+        mergeRequestsError: open.ok ? null : open.error,
         at,
         trigger,
         error: null,
@@ -156,13 +181,47 @@ const fetchOnce = async ($: EngineInterface, trigger: string) => {
         defaultBranch,
       }
     })
+    // pages loaded from another tracker are not this one's, and a paged filter without pages would load forever
+    if (before !== driver.name) {
+      await update($, pages, () => null)
+      await update($, mergeRequestFilter, () => 'open')
+    }
   } catch (err) {
-    const error = err instanceof Problem ? err.message : `${driver.cli} failed: ${String(err)}`
-    // The last good list stays as the baseline for "new", but the pane shows the error.
-    await update($, snapshot, prev => ({ ...prev, at, trigger, error, roles }))
+    // The last good lists stay as the baseline for "new", but the pane shows the error.
+    await update($, snapshot, prev => ({ ...prev, at, trigger, error: wordOf(err, driver.cli), roles }))
   }
   // a failed fetch keeps the last known default branch
   await rereadBranch($)
+}
+
+// Only the newest page load writes, so a filter pressed again never shows an older answer.
+let pageRequest = 0
+
+// Page 1 starts the list again; a later page appends, and a failure keeps what was loaded.
+const loadPage = async ($: EngineInterface, filter: MergeRequestPages['filter'], page: number) => {
+  const request = ++pageRequest
+  await update($, pages, prev =>
+    page === 1 || prev?.filter !== filter
+      ? { filter, items: [], hasMore: false, isLoading: true, error: null }
+      : { ...prev, isLoading: true, error: null },
+  )
+  const run = runIn($)
+  const driver = current ?? (await resolveDriver((await readConfig($)).tracker, run))
+  let done: (prev: MergeRequestPages) => MergeRequestPages
+  try {
+    const got = await driver.fetchPage(run, filter, page)
+    done = prev => ({ ...prev, items: [...prev.items, ...got.items], hasMore: got.hasMore, isLoading: false })
+  } catch (err) {
+    const error = wordOf(err, driver.cli)
+    done = prev => ({ ...prev, isLoading: false, error })
+  }
+  if (request === pageRequest) await update($, pages, prev => prev && done(prev))
+}
+
+// open is already fetched by every refresh; merged and closed load their first page again at each press.
+const pickFilter = async ($: EngineInterface, picked: MergeRequestFilter) => {
+  await update($, mergeRequestFilter, () => picked)
+  if (picked !== 'open') await loadPage($, picked, 1)
 }
 
 // WCAG relative luminance of a #rrggbb color.
@@ -309,10 +368,10 @@ export const register: Register = (on, options) => {
     const ran = await next(e)
     if (ran.deny !== undefined) return ran
     const driver = current ?? (await resolveDriver((await readConfig($)).tracker, runIn($)))
-    const trigger = driver.recognize(e.command)
-    if (trigger !== undefined) {
-      await update($, detected, seen => [...seen, { id: e.tool_use_id, cli: driver.cli }].slice(-50))
-      void refresh($, trigger)
+    const hit = driver.recognize(e.command)
+    if (hit !== undefined) {
+      await update($, detected, seen => [...seen, { id: e.tool_use_id, cli: hit.cli }].slice(-50))
+      void refresh($, hit.trigger)
     }
     // the indicator follows where the agent works, without a fetch or an issue refetch
     if (changesBranch(e.command)) void rereadBranch($)
@@ -355,11 +414,12 @@ export const register: Register = (on, options) => {
     const title = <Text bold>issues</Text>
     const where = state && indicator(Text, state, e.surface)
 
-    if (snap.error !== null)
+    const error = snap.error ?? snap.issuesError
+    if (error !== null)
       return (
         <Box gap={3}>
           {title}
-          <Text color="error">{snap.error}</Text>
+          <Text color="error">{error}</Text>
           {where}
         </Box>
       )
@@ -396,9 +456,13 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Button, Text } = $.ui.resolve(e)
+    const { Box, Button, Link, Text } = $.ui.resolve(e)
     const snap = await read($, snapshot)
     const selected = await read($, filter)
+    const selectedTab = await read($, tab)
+    const mrFilter = await read($, mergeRequestFilter)
+    const loaded = await read($, pages)
+    const words = WORDS[snap.tracker ?? 'gitlab']
     const nextAt = await read($, nextCheckAt)
     const now = await $.clock.now()
     const confirmingNumber = await read($, confirming)
@@ -451,7 +515,7 @@ export const register: Register = (on, options) => {
     const header = (
       <Box flexDirection="column">
         <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>
-          <Text bold>{snap.project ? `Issues · ${snap.project}` : 'Issues'}</Text>
+          {snap.project !== '' && <Text bold>{snap.project}</Text>}
           <Text dimColor>
             {snap.at === 0 ? 'loading…' : `refreshed ${ago(now - snap.at)} · ${snap.trigger}`}
           </Text>
@@ -482,10 +546,128 @@ export const register: Register = (on, options) => {
       </Box>
     )
 
+    // A failure that leaves no project: no tab can show anything.
     if (snap.error !== null) return frame(<Text color="error">{snap.error}</Text>)
-    if (snap.issues === null) return frame(<Text dimColor>Loading open issues…</Text>)
+
+    // Inverted when selected, so tabs and filters read like the label filter's all.
+    const choice = (key: string, label: string, isSelected: boolean, onPress: () => unknown) => (
+      <Button key={key} plain onPress={onPress}>
+        {isSelected ? <Text inverse bold>{` ${label} `}</Text> : <Text dimColor>{label}</Text>}
+      </Button>
+    )
+    // A failing source's tab says so with !, in place of a count.
+    const tabLabel = (title: string, list: unknown[] | null, error: string | null) =>
+      error !== null ? `${title} !` : list === null ? title : `${title} ${list.length}`
+    const tabs = (
+      <Box flexWrap="wrap" columnGap={1}>
+        {choice('tab:issues', tabLabel('Issues', snap.issues, snap.issuesError), selectedTab === 'issues', () =>
+          update($, tab, () => 'issues'),
+        )}
+        <Text dimColor>·</Text>
+        {choice(
+          'tab:mergeRequests',
+          tabLabel(words.title, snap.mergeRequests, snap.mergeRequestsError),
+          selectedTab === 'mergeRequests',
+          () => update($, tab, () => 'mergeRequests'),
+        )}
+      </Box>
+    )
+    const withTabs = (body: RenderChildren) =>
+      frame(
+        <Box flexDirection="column">
+          {tabs}
+          {body}
+        </Box>,
+      )
+    // other surfaces scroll the whole tree, and Desktop's older engine refuses the prop
+    const list = (rows: RenderChildren) => (
+      <Box flexDirection="column" overflowY={e.surface === 'terminal' ? 'scroll' : undefined}>
+        {rows}
+      </Box>
+    )
+    // ↗, number and title in one Link, so any of them opens the merge request.
+    const mergeRequestLink = (one: MergeRequest, color: string, title?: string) => (
+      <Link href={one.url}>
+        <Text color={color} bold>{`↗ ${words.sigil}${one.number}`}</Text>
+        {title !== undefined && <Text bold>{` ${title}`}</Text>}
+      </Link>
+    )
+    const badge = (text: string, color: string) => (
+      <Box flexShrink={0}>
+        <Text color={color} bold>{`[${text}]`}</Text>
+      </Box>
+    )
+    const mergeRequestCard = (one: MergeRequest) => (
+      <Box flexDirection="column" borderStyle="round" borderColor={GREY} borderDimColor paddingX={1}>
+        <Box gap={1}>
+          <Box flexGrow={1} flexShrink={1}>
+            <Text wrap="wrap">{mergeRequestLink(one, AMBER, one.title)}</Text>
+          </Box>
+          {one.draft && badge('draft', GREY)}
+          {one.conflicts && badge('conflicts', TONES.bad!)}
+        </Box>
+        <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>
+          <Box flexWrap="wrap" columnGap={1} flexShrink={1}>
+            <Text color={TONES.branch}>{one.sourceBranch}</Text>
+            {one.author !== '' && <Text dimColor>{`@${one.author}`}</Text>}
+            {one.issue !== null && <Text color={AMBER}>{`#${one.issue}`}</Text>}
+          </Box>
+          <Box flexShrink={0}>
+            <Text dimColor>{age(now - Date.parse(one.updatedAt))}</Text>
+          </Box>
+        </Box>
+      </Box>
+    )
+
+    if (selectedTab === 'mergeRequests') {
+      const filters = (
+        <Box flexWrap="wrap" columnGap={1}>
+          {FILTERS.map(one => choice(`mr:${one}`, one, mrFilter === one, () => pickFilter($, one)))}
+        </Box>
+      )
+      const empty = <Text dimColor>{`No ${mrFilter} ${words.noun}.`}</Text>
+      if (mrFilter === 'open') {
+        const open = snap.mergeRequests
+        return withTabs(
+          <Box flexDirection="column">
+            {filters}
+            {snap.mergeRequestsError !== null ? (
+              <Text color="error">{snap.mergeRequestsError}</Text>
+            ) : open === null ? (
+              <Text dimColor>{`Loading open ${words.noun}…`}</Text>
+            ) : (
+              list(open.length === 0 ? empty : open.map(mergeRequestCard))
+            )}
+          </Box>,
+        )
+      }
+      // a page still loading for the other filter is not this one's
+      const own = loaded?.filter === mrFilter ? loaded : null
+      return withTabs(
+        <Box flexDirection="column">
+          {filters}
+          {list(
+            <Box flexDirection="column">
+              {own !== null && own.items.length === 0 && !own.isLoading && own.error === null && empty}
+              {own !== null && own.items.map(mergeRequestCard)}
+              {(own === null || own.isLoading) && <Text dimColor>{`Loading ${mrFilter} ${words.noun}…`}</Text>}
+              {own !== null && own.error !== null && <Text color="error">{own.error}</Text>}
+              {own !== null && own.hasMore && !own.isLoading && (
+                <Button key="more" onPress={() => loadPage($, own.filter, Math.floor(own.items.length / PAGE_SIZE) + 1)}>
+                  <Text>Show more</Text>
+                </Button>
+              )}
+            </Box>,
+          )}
+        </Box>,
+      )
+    }
+
+    if (snap.issuesError !== null) return withTabs(<Text color="error">{snap.issuesError}</Text>)
+    if (snap.issues === null) return withTabs(<Text dimColor>Loading open issues…</Text>)
 
     const issues = snap.issues
+    const open = snap.mergeRequests ?? []
     const actions = actionsOf(snap.roles)
     const counts = new Map<string, number>()
     for (const one of issues)
@@ -522,6 +704,7 @@ export const register: Register = (on, options) => {
       const isNew = snap.newNumbers.includes(one.number)
       const first = one.labels.map(name => actions.find(a => a.label === name)).find(a => a !== undefined)
       const action = first && commands.has(first.command) ? first : undefined
+      const linked = open.find(mr => mr.issue === one.number)
       return (
         <Box
           flexDirection="column"
@@ -536,6 +719,11 @@ export const register: Register = (on, options) => {
             <Box flexGrow={1} flexShrink={1}>
               <Text bold wrap="wrap">{one.title}</Text>
             </Box>
+            {linked && (
+              <Box flexShrink={0}>
+                <Text>{mergeRequestLink(linked, TONES.branch!)}</Text>
+              </Box>
+            )}
             {isNew && (
               <Text color={AMBER} dimColor>
                 new
@@ -570,19 +758,16 @@ export const register: Register = (on, options) => {
       )
     }
 
-    return frame(
+    return withTabs(
       <Box flexDirection="column">
         {filterBar}
-        {/* other surfaces scroll the whole tree, and Desktop's older engine refuses the prop */}
-        <Box flexDirection="column" overflowY={e.surface === 'terminal' ? 'scroll' : undefined}>
-          {shown.length === 0 ? (
-            <Text dimColor>
-              {selected === null ? 'No open issues.' : 'No open issues with this label.'}
-            </Text>
+        {list(
+          shown.length === 0 ? (
+            <Text dimColor>{selected === null ? 'No open issues.' : 'No open issues with this label.'}</Text>
           ) : (
             shown.map(card)
-          )}
-        </Box>
+          ),
+        )}
       </Box>,
     )
   })

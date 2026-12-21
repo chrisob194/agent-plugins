@@ -1,13 +1,13 @@
 {
   "name": "issues",
-  "version": "0.5.1",
-  "description": "A pane beside the chat with the repo's open issues (GitHub or GitLab) and their colored labels, refreshed after the agent's gh or glab issue commands, with the branch state, a fast-forward Pull and the default branch aligned before every action.",
+  "version": "0.6.0",
+  "description": "A pane beside the chat with the repo's open issues (GitHub or GitLab) and their colored labels, plus a tab of its merge requests (pull requests on GitHub), refreshed after the agent's gh or glab issue and merge request commands and git push, with the branch state, a fast-forward Pull and the default branch aligned before every action.",
   "types": "./types/index.d.ts",
   "userConfig": {
     "refreshMinutes": {
       "type": "number",
       "title": "Timed refresh (minutes)",
-      "description": "How often the issue list is refreshed in the background, to catch changes made outside the session.",
+      "description": "How often the issues and merge requests are refreshed in the background, to catch changes made outside the session.",
       "default": 10
     },
     "tracker": {

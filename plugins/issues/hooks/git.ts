@@ -1,5 +1,5 @@
 import type { BranchState, Drift } from '../types'
-import { remoteOf } from './drivers'
+import { gitRunning, remoteOf } from './drivers'
 import type { Run } from './drivers'
 
 type Ran = Awaited<ReturnType<Run>>
@@ -101,10 +101,8 @@ export const align = async (run: Run, defaultBranch: string, shown: string): Pro
 
 // Commands that move HEAD, change tracked files or move Drift, after git's global options (-C dir, --no-pager).
 // shortcut: aliases and wrappers (gh pr checkout) are missed, the next refresh catches them
-export const changesBranch = (command: string) =>
-  /\bgit(?:\s+-[Cc]\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+(?:switch|checkout|pull|fetch|merge|rebase|cherry-pick|revert|commit|push|stash|reset)\b/.test(
-    command,
-  )
+const CHANGES_BRANCH = gitRunning('switch|checkout|pull|fetch|merge|rebase|cherry-pick|revert|commit|push|stash|reset')
+export const changesBranch = (command: string) => CHANGES_BRANCH.test(command)
 
 export type Tone = 'dim' | 'branch' | 'clean' | 'warn' | 'bad'
 export type Piece = { text: string; tone: Tone }

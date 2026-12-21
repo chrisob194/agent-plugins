@@ -1,11 +1,28 @@
 import type { PluginOptions } from 'claude-code'
 
-import type { Issue, Label, Roles, TrackerName } from '../types'
+import type { Issue, Label, MergeRequest, MergeRequestPages, Roles, TrackerName } from '../types'
 
 // A failure whose message is what the pane and the summary row show.
 export class Problem extends Error {}
 
-export type Fetched = { project: string; defaultBranch: string; issues: Issue[]; labels: Label[] }
+// A source's answer, or its failure worded for the pane.
+export type Outcome<T> = { ok: true; value: T } | { ok: false; error: string }
+
+// Each source answers or fails on its own; only the project's failure fails the fetch.
+export type Fetched = {
+  project: string
+  defaultBranch: string
+  issues: Outcome<{ issues: Issue[]; labels: Label[] }>
+  // only the open ones: merged and closed load a page at a time, on demand
+  mergeRequests: Outcome<MergeRequest[]>
+}
+
+// One page of merged or closed merge requests, newest first.
+export type Page = { items: MergeRequest[]; hasMore: boolean }
+export const PAGE_SIZE = 20
+
+// The CLI is the one the command ran, so a git push is not shown as the tracker's.
+export type Recognized = { trigger: string; cli: string }
 
 // Runs a program in the session's folder, as $.process.run does: rejects when it cannot start or times out.
 export type Run = (argv: string[]) => Promise<{ exitCode: number; stdout: string; stderr: string }>
@@ -14,9 +31,22 @@ export type Run = (argv: string[]) => Promise<{ exitCode: number; stdout: string
 export type Driver = {
   name: TrackerName
   cli: string
+  // Rejects with a Problem when the project does not answer.
   fetch: (run: Run) => Promise<Fetched>
-  // The trigger text when an agent's Bash command touches issues, else undefined.
-  recognize: (command: string) => string | undefined
+  fetchPage: (run: Run, filter: MergeRequestPages['filter'], page: number) => Promise<Page>
+  // When an agent's Bash command touches issues, merge requests or the remote, else undefined.
+  recognize: (command: string) => Recognized | undefined
+}
+
+// A failure's words for the pane: a Problem's own, anything else named after the CLI.
+export const wordOf = (err: unknown, cli: string) => (err instanceof Problem ? err.message : `${cli} failed: ${String(err)}`)
+
+const settle = async <T>(cli: string, work: Promise<T>): Promise<Outcome<T>> => {
+  try {
+    return { ok: true, value: await work }
+  } catch (err) {
+    return { ok: false, error: wordOf(err, cli) }
+  }
 }
 
 // Runs one tracker CLI for JSON; its failures become Problems worded for that tracker.
@@ -55,71 +85,168 @@ const jsonCli = (cli: string, tracker: string) => {
   }
 }
 
-// `<cli> issue <verb>`, or `<cli> api` on an issues endpoint.
-const recognizer = (cli: string) => (command: string) => {
-  const hit = new RegExp(`\\b${cli}\\s+(issue(?:\\s+[a-z]+)?|api)\\b`).exec(command)
-  if (!hit || (hit[1] === 'api' && !/\bissues\b/.test(command))) return undefined
-  return `after ${cli} ${hit[1]}`
+// git running one of these verbs, after git's global options (-C dir, --no-pager).
+export const gitRunning = (verbs: string) =>
+  new RegExp(`\\bgit(?:\\s+-[Cc]\\s+\\S+|\\s+--?[\\w-]+(?:=\\S+)?)*\\s+(?:${verbs})\\b`)
+const PUSH = gitRunning('push')
+
+// `<cli> issue|<noun> <verb>`, `<cli> api` on an issues or merge requests endpoint, or git push (a new or moved merge request).
+const recognizer =
+  (cli: string, noun: string, endpoint: RegExp) =>
+  (command: string): Recognized | undefined => {
+    const hit = new RegExp(`\\b${cli}\\s+((?:issue|${noun})(?:\\s+[a-z]+)?|api)\\b`).exec(command)
+    if (hit && (hit[1] !== 'api' || /\bissues\b/.test(command) || endpoint.test(command)))
+      return { trigger: `after ${cli} ${hit[1]}`, cli }
+    return PUSH.test(command) ? { trigger: 'after git push', cli: 'git' } : undefined
+  }
+
+// GitLab links a merge request to an issue by its branch: 5-fix-crash closes #5.
+const issueOfBranch = (branch: string) => {
+  const hit = /^(\d+)-/.exec(branch)
+  return hit ? Number(hit[1]) : null
 }
 
 const withHash = (color: string) => (color.startsWith('#') ? color : `#${color}`)
+const labelsOf = (list: unknown): Label[] => (list as Label[]).map(({ name, color }) => ({ name, color: withHash(color) }))
 
 type GitlabIssue = { iid: number; title: string; labels: string[]; updated_at: string }
+type GitlabMergeRequest = {
+  iid: number
+  title: string
+  web_url: string
+  draft: boolean
+  has_conflicts: boolean
+  source_branch: string
+  author: { username: string } | null
+  updated_at: string
+}
+
+const fromGitlab = (list: unknown): MergeRequest[] =>
+  (list as GitlabMergeRequest[]).map(one => ({
+    number: one.iid,
+    title: one.title,
+    url: one.web_url,
+    draft: one.draft,
+    conflicts: one.has_conflicts,
+    sourceBranch: one.source_branch,
+    author: one.author?.username ?? '',
+    updatedAt: one.updated_at,
+    issue: issueOfBranch(one.source_branch),
+  }))
 
 const glab = jsonCli('glab', 'GitLab')
 const gitlab: Driver = {
   name: 'gitlab',
   cli: 'glab',
-  recognize: recognizer('glab'),
+  recognize: recognizer('glab', 'mr', /\bmerge_requests\b/),
   fetch: async run => {
-    // shortcut: only the first 100 open issues and labels, add paging when a project outgrows it
-    const [project, issues, labels] = await Promise.all([
+    // shortcut: only the first 100 open issues, labels and merge requests, add paging when a project outgrows it
+    const [project, issues, mergeRequests] = await Promise.all([
       glab(run, ['api', 'projects/:id']),
-      glab(run, ['api', 'projects/:id/issues?state=opened&per_page=100']),
-      glab(run, ['api', 'projects/:id/labels?per_page=100']),
+      settle(
+        'glab',
+        Promise.all([
+          glab(run, ['api', 'projects/:id/issues?state=opened&per_page=100']),
+          glab(run, ['api', 'projects/:id/labels?per_page=100']),
+        ]).then(([issues, labels]) => ({
+          issues: (issues as GitlabIssue[]).map(one => ({
+            number: one.iid,
+            title: one.title,
+            labels: one.labels,
+            updatedAt: one.updated_at,
+          })),
+          labels: labelsOf(labels),
+        })),
+      ),
+      settle('glab', glab(run, ['api', 'projects/:id/merge_requests?state=opened&per_page=100']).then(fromGitlab)),
     ])
     const { name, default_branch } = project as { name: string; default_branch: string }
-    return {
-      project: name,
-      defaultBranch: default_branch,
-      issues: (issues as GitlabIssue[]).map(one => ({
-        number: one.iid,
-        title: one.title,
-        labels: one.labels,
-        updatedAt: one.updated_at,
-      })),
-      labels: (labels as Label[]).map(({ name, color }) => ({ name, color: withHash(color) })),
-    }
+    return { project: name, defaultBranch: default_branch, issues, mergeRequests }
+  },
+  fetchPage: async (run, filter, page) => {
+    const items = fromGitlab(
+      await glab(run, [
+        'api',
+        `projects/:id/merge_requests?state=${filter}&order_by=updated_at&sort=desc&per_page=${PAGE_SIZE}&page=${page}`,
+      ]),
+    )
+    // shortcut: a full page counts as more, so exactly 20·n leaves one Show more that adds none; read X-Next-Page if it matters
+    return { items, hasMore: items.length === PAGE_SIZE }
   },
 }
 
 type GithubIssue = { number: number; title: string; labels: { name: string }[]; updatedAt: string }
+type GithubPullRequest = {
+  number: number
+  title: string
+  url: string
+  isDraft: boolean
+  mergeable: string
+  headRefName: string
+  author: { login: string } | null
+  updatedAt: string
+  closingIssuesReferences: { number: number; url: string }[]
+}
+const PR_FIELDS = 'number,title,url,isDraft,mergeable,headRefName,author,updatedAt,closingIssuesReferences'
+
+const fromGithub = (list: unknown): MergeRequest[] =>
+  (list as GithubPullRequest[]).map(one => ({
+    number: one.number,
+    title: one.title,
+    url: one.url,
+    draft: one.isDraft,
+    conflicts: one.mergeable === 'CONFLICTING',
+    sourceBranch: one.headRefName,
+    author: one.author?.login ?? '',
+    updatedAt: one.updatedAt,
+    // a reference to another repo's issue would match a local number by chance
+    issue: one.closingIssuesReferences.find(ref => ref.url.startsWith(one.url.replace(/\/pull\/\d+$/, '/issues/')))?.number ?? null,
+  }))
+
+// gh's closed state holds the merged ones too: is:unmerged keeps those closed without merge.
+const SEARCH: Record<MergeRequestPages['filter'], string> = {
+  merged: 'sort:updated-desc',
+  closed: 'is:unmerged sort:updated-desc',
+}
 
 const gh = jsonCli('gh', 'GitHub')
 const github: Driver = {
   name: 'github',
   cli: 'gh',
-  recognize: recognizer('gh'),
+  recognize: recognizer('gh', 'pr', /\bpulls\b/),
   fetch: async run => {
     // gh issue list, unlike the REST issues endpoint, leaves pull requests out.
-    // shortcut: only the first 100 open issues and labels, add paging when a repo outgrows it
-    const [project, issues, labels] = await Promise.all([
+    // shortcut: only the first 100 open issues, labels and pull requests, add paging when a repo outgrows it
+    const [project, issues, mergeRequests] = await Promise.all([
       gh(run, ['repo', 'view', '--json', 'name,defaultBranchRef']),
-      gh(run, ['issue', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title,labels,updatedAt']),
-      gh(run, ['label', 'list', '--limit', '100', '--json', 'name,color']),
+      settle(
+        'gh',
+        Promise.all([
+          gh(run, ['issue', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title,labels,updatedAt']),
+          gh(run, ['label', 'list', '--limit', '100', '--json', 'name,color']),
+        ]).then(([issues, labels]) => ({
+          issues: (issues as GithubIssue[]).map(one => ({
+            number: one.number,
+            title: one.title,
+            labels: one.labels.map(label => label.name),
+            updatedAt: one.updatedAt,
+          })),
+          labels: labelsOf(labels),
+        })),
+      ),
+      settle('gh', gh(run, ['pr', 'list', '--state', 'open', '--limit', '100', '--json', PR_FIELDS]).then(fromGithub)),
     ])
     const { name, defaultBranchRef } = project as { name: string; defaultBranchRef: { name: string } }
-    return {
-      project: name,
-      defaultBranch: defaultBranchRef.name,
-      issues: (issues as GithubIssue[]).map(one => ({
-        number: one.number,
-        title: one.title,
-        labels: one.labels.map(label => label.name),
-        updatedAt: one.updatedAt,
-      })),
-      labels: (labels as Label[]).map(({ name, color }) => ({ name, color: withHash(color) })),
-    }
+    return { project: name, defaultBranch: defaultBranchRef.name, issues, mergeRequests }
+  },
+  fetchPage: async (run, filter, page) => {
+    // gh pr list has no offset: it asks for every page so far, and one more item to tell whether more follow.
+    // shortcut: page n refetches the n-1 before it, switch to GraphQL cursors if long histories get slow
+    const end = PAGE_SIZE * page
+    const all = fromGithub(
+      await gh(run, ['pr', 'list', '--state', filter, '--search', SEARCH[filter], '--limit', String(end + 1), '--json', PR_FIELDS]),
+    )
+    return { items: all.slice(end - PAGE_SIZE, end), hasMore: all.length > end }
   },
 }
 
