@@ -9,6 +9,7 @@ const NEW_ROW = '#1c1a14'
 const GREY = '#888888'
 const TRIAGE = ['needs-triage', 'ready-for-agent', 'ready-for-human']
 const STALE_MS = 60_000
+const RULE_WIDTH = 400 // wider than any pane
 
 const EMPTY: Snapshot = {
   project: '',
@@ -296,9 +297,9 @@ export const register: Register = (on, options) => {
     // A rule that never wraps: a line wider than any pane, clipped by its one-row box.
     const rule = (
       <Box height={1} overflow="hidden">
-        <Box width={400} flexShrink={0}>
+        <Box width={RULE_WIDTH} flexShrink={0}>
           <Text dimColor wrap="clip">
-            {'─'.repeat(400)}
+            {'─'.repeat(RULE_WIDTH)}
           </Text>
         </Box>
       </Box>
@@ -432,7 +433,6 @@ export const register: Register = (on, options) => {
     return frame(
       <Box flexDirection="column">
         {filterBar}
-        {rule}
         {/* other surfaces scroll the whole tree, and Desktop's older engine refuses the prop */}
         <Box flexDirection="column" overflowY={e.surface === 'terminal' ? 'scroll' : undefined}>
           {shown.length === 0 ? (
