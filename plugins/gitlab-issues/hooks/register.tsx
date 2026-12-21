@@ -45,9 +45,14 @@ const explain = (stderr: string): string => {
 const glab = async ($: EngineInterface, endpoint: string): Promise<unknown> => {
   let ran
   try {
-    ran = await $.process.run(['glab', 'api', endpoint])
-  } catch {
-    throw new Problem('glab is not installed (or not on PATH).')
+    ran = await $.process.run(['glab', 'api', endpoint], { timeoutMs: 60_000 })
+  } catch (err) {
+    // run rejects when glab cannot start, or is still running at the timeout
+    throw new Problem(
+      /time/i.test(String(err))
+        ? 'GitLab API error: glab did not answer in time.'
+        : 'glab is not installed (or not on PATH).',
+    )
   }
   if (ran.exitCode !== 0) throw new Problem(explain(ran.stderr || ran.stdout))
   try {
@@ -131,7 +136,10 @@ const ago = (ms: number) => {
   return plural(Math.floor(days / 365), 'year')
 }
 
-const hexOf = (color: string) => (/^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : GREY)
+const colorOf = (labels: Label[], name: string) => {
+  const color = labels.find(one => one.name === name)?.color ?? ''
+  return /^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : GREY
+}
 
 // At most one refresh runs; triggers that arrive meanwhile queue one more.
 let isRunning = false
@@ -247,7 +255,7 @@ export const register: Register = (on, options) => {
     const triage = TRIAGE.flatMap(name => {
       const label = snap.labels.find(one => one.name === name)
       const count = issues.filter(one => one.labels.includes(name)).length
-      return label || count > 0 ? [{ name, count, color: hexOf(label?.color ?? GREY) }] : []
+      return label || count > 0 ? [{ name, count, color: colorOf(snap.labels, name) }] : []
     })
 
     return (
@@ -274,11 +282,9 @@ export const register: Register = (on, options) => {
     const now = await $.clock.now()
     const columns = Math.max(10, e.props.bodyColumns)
     const rule = <Text dimColor>{'─'.repeat(columns - 1)}</Text>
-    const colorOf = (name: string) =>
-      hexOf(snap.labels.find(one => one.name === name)?.color ?? GREY)
 
     const chip = (name: string) => {
-      const color = colorOf(name)
+      const color = colorOf(snap.labels, name)
       const cut = name.lastIndexOf('::')
       if (cut < 0)
         return (

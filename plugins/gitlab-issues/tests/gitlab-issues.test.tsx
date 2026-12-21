@@ -79,6 +79,7 @@ const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
   on('process.run', async (_, e) => {
     expect(e.argv[0]).toBe('glab')
     if (world.failure === 'missing') return { deny: 'spawn glab ENOENT' }
+    if (world.failure === 'timeout') return { deny: 'glab api timed out after 60000 ms' }
     const endpoint = String(e.argv[2])
     if (endpoint.includes('/issues')) {
       world.issueCalls += 1
@@ -174,14 +175,18 @@ test('filter chips count per label, filter the rows, and say when none match', a
   }
 
   // The only bug gets closed while the bug filter is selected.
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.press({ key: 'label:bug' })
+  const picker = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await picker.press({ key: 'label:bug' })
+  await picker.unmount()
   world.issues = ISSUES.filter(one => one.iid !== 40)
   await $.tool.call({ tool: 'Bash', command: 'glab issue close 40' })
   await clock.settle()
-  expect(await ui.find({ type: 'Text', text: 'No open issues with this label.' }), 'No open issues with this label.').toBeDefined()
-  expect(await ui.find({ type: 'Text', text: '[bug 0]' }), '[bug 0]').toBeDefined()
-  await ui.unmount()
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ type: 'Text', text: 'No open issues with this label.' }), 'No open issues with this label.').toBeDefined()
+    expect(await ui.find({ type: 'Text', text: '[bug 0]' }), '[bug 0]').toBeDefined()
+    await ui.unmount()
+  }
 })
 
 test('the summary row shows the open count and the triage label counts', async ($, on) => {
@@ -201,9 +206,11 @@ test('the summary row shows the open count and the triage label counts', async (
 
 test('the first refresh marks nothing new', async ($, on) => {
   await setup($, on, newWorld())
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^new$/ })).toBeUndefined()
-  await ui.unmount()
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ type: 'Text', text: /^new$/ })).toBeUndefined()
+    await ui.unmount()
+  }
 })
 
 test('a Bash glab issue create refreshes and marks the new issue; ls does not', async ($, on) => {
@@ -274,6 +281,7 @@ test('the timed refresh runs at the configured interval', { options: { refreshMi
 
 const ERRORS = [
   ['missing', 'glab is not installed (or not on PATH).'],
+  ['timeout', 'GitLab API error: glab did not answer in time.'],
   [
     'Unable to expand placeholder in path: none of the git remotes configured for this repository point to a known GitLab host. Please use `glab auth login` to authenticate.',
     'No GitLab remote in this folder.',
