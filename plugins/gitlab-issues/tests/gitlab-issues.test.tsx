@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import type { On } from 'claude-code'
+import type { On, SessionInfo } from 'claude-code'
 import type { TestBody } from 'claude-code/testing'
 
 const NOW = Date.parse('2026-12-21T12:00:00Z')
@@ -74,12 +74,33 @@ type World = {
   // resolves a held issues call, when set
   hold?: Promise<void>
   issueCalls: number
+  // the commands $.command.list() answers
+  commands: string[]
+  status: 'busy' | 'waiting' | 'idle'
+  // the command whose run rejects, when set
+  failing?: string
 }
 
 const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
   const clock = mock.clock(on, { now: NOW })
   const toolIds: string[] = []
+  const runs: string[] = []
+  const toasts: string[] = []
   on('command.register', () => ({ value: { command: 'issues' } }))
+  on('command.list', () => ({
+    value: world.commands.map(name => ({ name, description: '', source: 'plugin' as const })),
+  }))
+  on('command.run', (_, e) => {
+    // a throwing hook is skipped, the call goes unanswered, so $.command.run rejects
+    if (e.command === world.failing) throw new Error(`${e.command} broke`)
+    runs.push(`/${e.command} ${e.args}`.trim())
+    return { text: '' }
+  })
+  on('session.info', () => ({ value: { state: { status: world.status } } as SessionInfo }))
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
   on('tool.call', (_, e) => {
@@ -122,10 +143,11 @@ const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.settle()
 
-  return { clock, toolIds }
+  return { clock, toolIds, runs, toasts }
 }
 
-const newWorld = (): World => ({ issues: [...ISSUES], issueCalls: 0 })
+const SKILLS = ['mattpocock-skills:triage', 'mattpocock-skills:implement', 'mattpocock-skills:wayfinder']
+const newWorld = (): World => ({ issues: [...ISSUES], issueCalls: 0, commands: [...SKILLS], status: 'idle' })
 
 test('each issue is a card: bold amber number, bold title, chips and compact age', async ($, on) => {
   await setup($, on, newWorld())
@@ -402,4 +424,89 @@ test('a trigger during an in-flight refresh causes at most one extra refresh', a
   release()
   await clock.settle()
   expect(world.issueCalls).toBe(3)
+})
+
+test('a card gets the action button of its first label that has one; others get none', async ($, on) => {
+  const world = newWorld()
+  world.issues = [...ISSUES, issue(50, 'Map the export rewrite', ['wayfinder:map', 'needs-triage'], DAY)]
+  await setup($, on, world)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const buttons = (await ui.findAll({ type: 'Button' })).filter(one => String(one.key).startsWith('action:'))
+    expect(buttons.map(one => [one.key, one.props.variant])).toEqual([
+      ['action:40', 'primary'],
+      ['action:35', 'primary'],
+      ['action:50', 'primary'],
+    ])
+    expect(await ui.find({ type: 'Text', text: '▶ Implement' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: '▶ Triage' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: '▶ Wayfind' })).toBeDefined()
+    await ui.unmount()
+  }
+})
+
+test('no action button when the first actionable label\'s skill is not among the commands', async ($, on) => {
+  const world = newWorld()
+  world.issues = [...ISSUES, issue(50, 'Map the export rewrite', ['wayfinder:map', 'needs-triage'], DAY)]
+  world.commands = ['mattpocock-skills:triage']
+  await setup($, on, world)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ type: 'Text', text: '▶ Triage' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: '▶ Implement' })).toBeUndefined()
+    expect(await ui.findAll({ type: 'Text', text: '▶ Triage' })).toHaveLength(1)
+    await ui.unmount()
+  }
+})
+
+test('the action asks in the card; Cancel closes it and runs nothing', async ($, on) => {
+  const { runs } = await setup($, on, newWorld())
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'action:35' })
+    expect(await ui.find({ type: 'Text', text: 'Clear this session and run /triage #35?' })).toBeDefined()
+    await ui.press({ key: 'cancel:35' })
+    expect(await ui.find({ type: 'Text', text: /Clear this session/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: '▶ Triage' })).toBeDefined()
+    await ui.unmount()
+  }
+  expect(runs).toEqual([])
+})
+
+test('Clear and run clears the session, then runs the skill on the issue', async ($, on) => {
+  const { runs, toasts } = await setup($, on, newWorld())
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'action:40' })
+  expect(await ui.find({ type: 'Text', text: 'Clear this session and run /implement #40?' })).toBeDefined()
+  await ui.press({ key: 'run:40' })
+  expect(runs).toEqual(['/clear', '/mattpocock-skills:implement #40'])
+  expect(toasts).toEqual([])
+  expect(await ui.find({ type: 'Text', text: /Clear this session/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+for (const status of ['busy', 'waiting'] as const)
+  test(`while the session is ${status} the run is refused with a toast, not queued`, async ($, on) => {
+    const world = newWorld()
+    const { runs, toasts } = await setup($, on, world)
+    world.status = status
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await ui.press({ key: 'action:40' })
+    await ui.press({ key: 'run:40' })
+    expect(runs).toEqual([])
+    expect(toasts).toEqual(['Claude is working: run /implement #40 again when the turn ends.'])
+    await ui.unmount()
+  })
+
+test('a failing command shows its error as a toast', async ($, on) => {
+  const world = newWorld()
+  world.failing = 'mattpocock-skills:implement'
+  const { runs, toasts } = await setup($, on, world)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'action:40' })
+  await ui.press({ key: 'run:40' })
+  expect(runs).toEqual(['/clear'])
+  expect(toasts).toHaveLength(1)
+  expect(toasts[0]).toMatch(/^\/implement #40 failed: ./)
+  await ui.unmount()
 })
