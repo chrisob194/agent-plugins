@@ -190,7 +190,7 @@ export const register: Register = (on, options) => {
       await $.ui.close({ id: PANE })
       return { text: 'Issues pane closed.' }
     }
-    await $.ui.open({ id: PANE, title: 'Issues' })
+    await $.ui.open({ id: PANE, title: 'Issues', columns: 72 })
     return { text: 'Issues pane opened.' }
   })
 
@@ -288,13 +288,15 @@ export const register: Register = (on, options) => {
       const cut = name.lastIndexOf('::')
       if (cut < 0)
         return (
-          <Text backgroundColor={color} color={ink(color)} bold size="footnote">
-            {` ${name} `}
-          </Text>
+          <Box flexShrink={0}>
+            <Text backgroundColor={color} color={ink(color)} bold size="footnote">
+              {` ${name} `}
+            </Text>
+          </Box>
         )
       const soft = lighter(color)
       return (
-        <Box>
+        <Box flexShrink={0}>
           <Text backgroundColor={color} color={ink(color)} bold size="footnote">
             {` ${name.slice(0, cut)} `}
           </Text>
@@ -306,7 +308,7 @@ export const register: Register = (on, options) => {
     }
 
     const header = (
-      <Box justifyContent="space-between">
+      <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>
         <Text bold>{snap.project ? `Issues · ${snap.project}` : 'Issues'}</Text>
         <Text dimColor>
           {snap.at === 0 ? 'loading…' : `refreshed ${ago(now - snap.at)} · ${snap.trigger}`}
@@ -314,7 +316,7 @@ export const register: Register = (on, options) => {
       </Box>
     )
     const footer = (
-      <Box justifyContent="space-between">
+      <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>
         <Text dimColor>/issues opens and closes the pane</Text>
         <Text dimColor>next check in {Math.max(0, Math.ceil((nextAt - now) / 60_000))} min</Text>
       </Box>
@@ -371,11 +373,13 @@ export const register: Register = (on, options) => {
               </Text>
             )}
           </Box>
-          <Box paddingLeft={numberWidth + 3} justifyContent="space-between">
+          <Box paddingLeft={numberWidth + 3} flexWrap="wrap" justifyContent="space-between" columnGap={2}>
             <Box flexWrap="wrap" columnGap={1} flexShrink={1}>
               {one.labels.map(chip)}
             </Box>
-            <Text dimColor>{ago(now - Date.parse(one.updatedAt))}</Text>
+            <Box flexShrink={0}>
+              <Text dimColor>{ago(now - Date.parse(one.updatedAt))}</Text>
+            </Box>
           </Box>
           {rule}
         </Box>
