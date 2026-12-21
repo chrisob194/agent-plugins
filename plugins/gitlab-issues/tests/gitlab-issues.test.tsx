@@ -132,6 +132,17 @@ test('rows show number, title, chips and relative update time', async ($, on) =>
   }
 })
 
+test('only the terminal list scrolls on its own: other surfaces get no overflowY', async ($, on) => {
+  await setup($, on, newWorld())
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const boxes = await ui.findAll({ type: 'Box' })
+    const scrolling = boxes.filter(box => 'overflowY' in box.props)
+    expect(scrolling.map(box => box.props.overflowY)).toEqual(surface === 'terminal' ? ['scroll'] : [])
+    await ui.unmount()
+  }
+})
+
 test('chip text is black or white by contrast with the label color', async ($, on) => {
   await setup($, on, newWorld())
   for (const surface of SURFACES) {
