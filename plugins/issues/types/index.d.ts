@@ -22,7 +22,23 @@ export type MergeRequestPages = {
   isLoading: boolean
   error: string | null
 }
-export type Tab = 'issues' | 'mergeRequests'
+// The six states the pane knows; each driver maps its tracker's own words onto them.
+export type PipelineState = 'running' | 'waiting' | 'passed' | 'failed' | 'canceled' | 'skipped'
+// A pipeline on either tracker (a workflow run on GitHub), in the tracker-neutral words of GLOSSARY.md.
+export type Pipeline = {
+  id: number
+  url: string
+  state: PipelineState
+  // the tracker's own word when it says more than state (manual, timed_out, or one the driver does not know); else null
+  trackerState: string | null
+  branch: string
+  // the last update, or the creation when the tracker gives no update
+  updatedAt: string
+  // GitHub's list names them, GitLab's does not: null there
+  workflow: string | null
+  commit: string | null
+}
+export type Tab = 'issues' | 'mergeRequests' | 'pipelines'
 // color is #rrggbb, whatever the tracker answers
 export type Label = { name: string; color: string }
 export type TrackerName = 'github' | 'gitlab'
@@ -51,6 +67,10 @@ export type Snapshot = {
   mergeRequests: MergeRequest[] | null
   // a failure of the merge requests call while the project answered; their tab shows it
   mergeRequestsError: string | null
+  // the latest of every branch, newest first; null until the first successful refresh
+  pipelines: Pipeline[] | null
+  // a failure of the pipelines call while the project answered; their tab shows it
+  pipelinesError: string | null
   // as resolved at the last refresh
   roles: Roles
   // null before the first refresh
