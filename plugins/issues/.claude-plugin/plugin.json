@@ -1,6 +1,6 @@
 {
   "name": "issues",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "A pane beside the chat with the repo's open issues (GitHub or GitLab) and their colored labels, refreshed after the agent's gh or glab issue commands, with the branch state, a fast-forward Pull and the default branch aligned before every action.",
   "types": "./types/index.d.ts",
   "userConfig": {
