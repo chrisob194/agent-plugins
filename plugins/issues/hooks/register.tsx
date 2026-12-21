@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { ElementTable, EngineInterface, PluginOptions, Register, RenderChildren } from 'claude-code'
+import type { ElementTable, EngineInterface, PluginOptions, Register, RenderChildren, SessionLoadInput, Timer } from 'claude-code'
 
 import type { BranchState, Issue, Label, Roles, Snapshot } from '../types'
 import { DEFAULT_ROLES, Problem, resolveConfig, resolveDriver } from './drivers'
@@ -252,6 +252,29 @@ const refresh = async ($: EngineInterface, trigger: string) => {
   }
 }
 
+// The one periodic check: a session swap restarts it, so each /clear never adds one.
+let ticker: Timer | undefined
+
+// Writes through $, so nextCheckAt lands in the session bound now, the one the pane reads.
+const startChecks = async ($: EngineInterface, everyMs: number, trigger: string) => {
+  const planNext = async () => {
+    const now = await $.clock.now()
+    await update($, nextCheckAt, () => now + everyMs)
+  }
+  // swapped before any await, so two overlapping starts never leave two timers
+  ticker?.cancel()
+  ticker = $.clock.every(everyMs, () => {
+    void planNext()
+    void refresh($, 'timed check')
+  })
+  await planNext()
+  void refresh($, trigger)
+}
+
+// A cleared conversation is a new session with no rows; a resume, branch or rewind names one.
+const swapTrigger = (e: SessionLoadInput) =>
+  e.id === undefined && e.messages?.length === 0 ? 'after clear' : 'after session swap'
+
 export const register: Register = (on, options) => {
   loaded = options
   const everyMs = Math.max(1, Number(options.refreshMinutes) || 10) * 60_000
@@ -261,18 +284,16 @@ export const register: Register = (on, options) => {
       name: 'issues',
       description: 'Open or close the pane of open issues',
     })
-    const planNext = async () => {
-      const now = await $.clock.now()
-      await update($, nextCheckAt, () => now + everyMs)
-    }
-    await planNext()
-    $.clock.every(everyMs, () => {
-      void planNext()
-      void refresh($, 'timed check')
-    })
-    void refresh($, 'at session start')
+    await startChecks($, everyMs, 'at session start')
 
     return next(e)
+  })
+
+  // No session.start follows a swap, and the new session's state starts empty.
+  on('session.load', async ($, e, next) => {
+    const swapped = await next(e)
+    if (swapped.id !== undefined) await startChecks($, everyMs, swapTrigger(e))
+    return swapped
   })
 
   on('command.run', { command: 'issues' }, async $ => {
