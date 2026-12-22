@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import type { On, SessionInfo, SessionState, SettingsSource } from 'claude-code'
+import type { On, PromptFillResult, SessionInfo, SessionState, SettingsSource } from 'claude-code'
 import type { TestBody } from 'claude-code/testing'
 
 import type { MergeRequestFilter } from '../types'
@@ -24,7 +24,7 @@ const GLYPH: Record<(typeof SURFACES)[number], string> = { terminal: '\ue0a0', d
 // The indicator's whole text on a surface, e.g. onBranch('terminal', 'main [⇣3]').
 const onBranch = (surface: (typeof SURFACES)[number], rest: string) => `on ${GLYPH[surface]} ${rest}`
 // A toolbar button's label where a pointer can reveal its tooltip.
-const TOOL_ICON = /^ [\uf021\uf015\uf019↻⌂⇣] $/
+const TOOL_ICON = /^ [\uf021\uf015\uf019\uf067↻⌂⇣+] $/
 const exactly = (text: string) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)
 
 // A row chip's text: padded on the terminal, bare on Desktop where its Box paints the color.
@@ -298,6 +298,10 @@ type World = {
   defaultModel: string
   // what /model prints when it refuses, when set; '' when it prints nothing at all
   modelRefusal?: string
+  // the draft in the prompt box
+  draft: string
+  // why no fill lands, when set
+  fillRefusal?: PromptFillResult['refusal']
 }
 
 const ok = (body: unknown) => ({
@@ -436,6 +440,13 @@ const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
     toasts.push(e.text)
     return { value: undefined }
   })
+  on('prompt.read', () => ({ value: { text: world.draft, cursor: world.draft.length } }))
+  on('prompt.fill', (_, e) => {
+    if (world.fillRefusal !== undefined) return { isFilled: false, refusal: world.fillRefusal }
+    world.draft = e.text
+    world.log.push(`fill ${e.text}`)
+    return { isFilled: true }
+  })
   on('ui.focus', { plugin: '*' }, () => ({}))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
@@ -514,6 +525,7 @@ const newWorld = (tracker: Tracker = 'gitlab'): World => ({
   status: 'idle',
   model: 'fable',
   defaultModel: 'fable',
+  draft: '',
 })
 const withOptions = (options: Record<string, unknown>) => ({ 'issues@agent-plugins': { options } })
 
@@ -1213,7 +1225,7 @@ for (const [name, change] of [
       for (const mount of [PANE, BAND]) {
         const ui = await $.ui.mount({ ...mount, surface })
         expect(await ui.find({ type: 'Text', text: /^on / }), `${mount.component} ${surface}`).toBeUndefined()
-        expect((await ui.findAll({ type: 'Button', text: TOOL_ICON })).map(one => one.key)).toEqual(mount === PANE ? ['toolbar:refresh'] : [])
+        expect((await ui.findAll({ type: 'Button', text: TOOL_ICON })).map(one => one.key)).toEqual(mount === PANE ? ['toolbar:refresh', 'toolbar:new-issue'] : [])
         await ui.unmount()
       }
   })
@@ -2134,17 +2146,17 @@ const focusOn = ($: Parameters<TestBody>[0], element?: string) =>
   $.ui.focus({ component: 'Pane', requestId: 'issues', plugin: 'issues', element, origin: { kind: 'person' } })
 const switches = (world: World) => world.gitCalls.filter(args => args[0] === 'switch')
 
-test('the toolbar shows Refresh and Pull on the default branch, Switch too on another', async ($, on) => {
+test('the toolbar shows Refresh, Pull and New issue on the default branch, Switch too on another', async ($, on) => {
   const world = newWorld()
   const kit = await setup($, on, world)
-  const icons = { terminal: ['\uf021', '\uf015', '\uf019'], desktop: ['↻', '⌂', '⇣'] }
+  const icons = { terminal: ['\uf021', '\uf015', '\uf019', '\uf067'], desktop: ['↻', '⌂', '⇣', '+'] }
   for (const surface of SURFACES) {
-    const [refresh, home, pull] = icons[surface].map(icon => ` ${icon} `)
+    const [refresh, home, pull, plus] = icons[surface].map(icon => ` ${icon} `)
     await startOver($, kit, world, {})
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await toolbarOf(ui)).toEqual([['toolbar:refresh', refresh], ['toolbar:pull', pull]])
+    expect(await toolbarOf(ui)).toEqual([['toolbar:refresh', refresh], ['toolbar:pull', pull], ['toolbar:new-issue', plus]])
     await startOver($, kit, world, { branch: 'feat/x' })
-    expect(await toolbarOf(ui)).toEqual([['toolbar:refresh', refresh], ['toolbar:switch', home], ['toolbar:pull', pull]])
+    expect(await toolbarOf(ui)).toEqual([['toolbar:refresh', refresh], ['toolbar:switch', home], ['toolbar:pull', pull], ['toolbar:new-issue', plus]])
     expect(await ui.find({ type: 'Text', text: /^Pull main$/ })).toBeUndefined()
     await ui.unmount()
   }
@@ -2155,7 +2167,7 @@ test('without a pointer the buttons show their tooltip as the label', async ($, 
   world.git.branch = 'feat/x'
   await setup($, on, world)
   const ui = await $.ui.mount({ ...PANE, surface: 'mobile' })
-  expect((await toolbarOf(ui)).map(([, label]) => label)).toEqual(['Refresh', 'Switch to main', 'Pull main'])
+  expect((await toolbarOf(ui)).map(([, label]) => label)).toEqual(['Refresh', 'Switch to main', 'Pull main', 'New issue'])
   await ui.unmount()
 })
 
@@ -2163,7 +2175,7 @@ test('each button has a hidden tooltip out of the flow; the keyboard focus shows
   const world = newWorld()
   world.git.branch = 'feat/x'
   await setup($, on, world)
-  const hidden = [['Refresh', 'none'], ['Switch to main', 'none'], ['Pull main', 'none']]
+  const hidden = [['Refresh', 'none'], ['Switch to main', 'none'], ['Pull main', 'none'], ['New issue', 'none']]
   for (const surface of SURFACES) {
     // the tooltips drawn after moving the focus onto each element in turn
     const tooltips = async (isFocused: boolean, ...elements: (string | undefined)[]) => {
@@ -2404,6 +2416,177 @@ test('a button that breaks says so in a toast and frees the lock', async ($, on)
     world.isInfoBroken = false
     await ui.press({ key: 'toolbar:switch' })
     expect(kit.toasts.at(-1)).toBe('Switched to main.')
+    await ui.unmount()
+  }
+})
+
+// The New issue button (#18).
+
+const NEW_ISSUE = '/issues:new-issue '
+const openNewIssue = async ($: Parameters<TestBody>[0], surface: (typeof SURFACES)[number]) => {
+  const ui = await $.ui.mount({ ...PANE, surface })
+  await ui.press({ key: 'toolbar:new-issue' })
+  return ui
+}
+
+test('New issue is hidden without Matt Pocock\'s skills', async ($, on) => {
+  const world = newWorld()
+  world.commands = ['issues:new-issue', 'other:triage']
+  await setup($, on, world)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect((await toolbarOf(ui)).map(([key]) => key)).toEqual(['toolbar:refresh', 'toolbar:pull'])
+    await ui.unmount()
+  }
+})
+
+for (const modelPicker of [true, false])
+  test(`New issue asks in a row under the toolbar, modelPicker ${modelPicker}; Cancel changes nothing`, async ($, on) => {
+    const world = newWorld()
+    world.draft = 'an idea'
+    world.pluginConfigs = withOptions({ modelPicker, newIssueModel: 'sonnet' })
+    const kit = await setup($, on, world)
+    for (const surface of SURFACES) {
+      await startOver($, kit, world, { branch: 'feat/x' })
+      const ui = await $.ui.mount({ ...PANE, surface })
+      const texts = async () => (await ui.findAll({ type: 'Text' })).map(one => one.text)
+      const before = await texts()
+      await ui.press({ key: 'toolbar:new-issue' })
+      const added = (await texts()).filter(text => !before.includes(text))
+      expect(added).toEqual([...(modelPicker ? ['[ ', ' ]'] : []), 'Clear and new issue', 'Cancel'])
+      expect((await picker(ui))?.props.value).toBe(modelPicker ? 'sonnet' : undefined)
+      await ui.press({ key: 'cancel:new-issue' })
+      expect(await texts()).toEqual(before)
+      expect([kit.runs, kit.toasts, world.gitCalls, world.draft]).toEqual([[], [], [], 'an idea'])
+      await ui.unmount()
+    }
+  })
+
+test('one confirm row at a time: New issue closes a card\'s, and a card\'s closes it', async ($, on) => {
+  await setup($, on, newWorld())
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'action:40' })
+    await ui.press({ key: 'toolbar:new-issue' })
+    const asked = async () => (await ui.findAll({ type: 'Text', text: /^Clear and / })).map(one => one.text)
+    expect(await asked()).toEqual(['Clear and new issue'])
+    await ui.press({ key: 'action:40' })
+    expect(await asked()).toEqual(['Clear and implement'])
+    await ui.press({ key: 'cancel:40' })
+    await ui.unmount()
+  }
+})
+
+for (const [name, draft, filled] of [
+  ['an empty box', '', NEW_ISSUE],
+  ['a draft', 'export to CSV', `${NEW_ISSUE}export to CSV`],
+  ['the command already in the box', `${NEW_ISSUE}export to CSV`, `${NEW_ISSUE}export to CSV`],
+] as const)
+  test(`New issue with ${name} aligns, clears, switches the model and fills the prompt, unsubmitted`, async ($, on) => {
+    const world = newWorld()
+    const kit = await setup($, on, world)
+    for (const surface of SURFACES) {
+      await startOver($, kit, world, { branch: 'feat/x', unfetched: 2 })
+      world.draft = draft
+      const ui = await openNewIssue($, surface)
+      await ui.select({ key: 'model:new-issue', value: 'haiku' })
+      await ui.press({ key: 'run:new-issue' })
+      expect(kit.toasts).toEqual([])
+      const steps = ['git fetch origin', 'git switch main', 'git merge --ff-only origin/main', '/clear', '/model haiku', `fill ${filled}`]
+      expect(world.log.filter(entry => steps.includes(entry))).toEqual(steps)
+      // the skill itself is never run
+      expect(kit.runs).toEqual(['/clear', '/model haiku'])
+      expect(world.draft).toBe(filled)
+      expect(await ui.find({ key: 'run:new-issue' })).toBeUndefined()
+      await ui.unmount()
+    }
+  })
+
+test('New issue that cannot fill the prompt says what to type', async ($, on) => {
+  const world = newWorld()
+  const kit = await setup($, on, world)
+  world.fillRefusal = 'dialog'
+  for (const surface of SURFACES) {
+    await startOver($, kit, world, {})
+    const ui = await openNewIssue($, surface)
+    await ui.press({ key: 'run:new-issue' })
+    expect(kit.toasts).toEqual(['The prompt box took no text: type /issues:new-issue <idea>.'])
+    await ui.unmount()
+  }
+})
+
+const NEW_ISSUE_REFUSED: readonly (readonly [string, Partial<Git>, World['status'], string])[] = [
+  ['Claude busy', {}, 'busy', 'Claude is working: run /issues:new-issue again when the turn ends.'],
+  ['Claude waiting', {}, 'waiting', 'Claude is working: run /issues:new-issue again when the turn ends.'],
+  ['tracked changes', { dirty: true }, 'idle', 'Uncommitted changes on main: commit or stash first.'],
+  ['a diverged default branch', { ahead: 1, behind: 2 }, 'idle', 'main has diverged from origin/main: /issues:new-issue not run.'],
+]
+for (const [name, git, status, toast] of NEW_ISSUE_REFUSED)
+  test(`New issue with ${name} is refused with a toast and leaves the session as it is`, async ($, on) => {
+    const world = newWorld()
+    const kit = await setup($, on, world)
+    world.status = status
+    world.draft = 'an idea'
+    for (const surface of SURFACES) {
+      await startOver($, kit, world, git)
+      const ui = await openNewIssue($, surface)
+      await ui.press({ key: 'run:new-issue' })
+      expect(kit.toasts).toEqual([toast])
+      expect([kit.runs, world.draft]).toEqual([[], 'an idea'])
+      await ui.unmount()
+    }
+  })
+
+test('a /model that fails leaves the prompt as it was and says so', async ($, on) => {
+  const world = newWorld()
+  world.modelRefusal = 'not available.'
+  world.draft = 'an idea'
+  const kit = await setup($, on, world)
+  for (const surface of SURFACES) {
+    await startOver($, kit, world, {})
+    const ui = await openNewIssue($, surface)
+    await ui.press({ key: 'run:new-issue' })
+    expect(kit.toasts).toEqual(['/issues:new-issue not run: /model opus failed: not available.'])
+    expect(world.draft).toBe('an idea')
+    await ui.unmount()
+  }
+})
+
+test('New issue and the other exclusive operations refuse each other by name', async ($, on) => {
+  const world = newWorld()
+  const kit = await setup($, on, world)
+  for (const surface of SURFACES) {
+    await startOver($, kit, world, {})
+    world.draft = ''
+    const ui = await $.ui.mount({ ...PANE, surface })
+    // starts one operation and holds its git fetch while the others are pressed
+    const during = async (start: string, others: () => Promise<void>) => {
+      let release = () => {}
+      world.git.hold = new Promise(resolve => (release = resolve))
+      const running = ui.press({ key: start })
+      await kit.clock.settle()
+      await others()
+      release()
+      await running
+    }
+    await during('toolbar:pull', async () => {
+      await ui.press({ key: 'toolbar:new-issue' })
+      await ui.press({ key: 'run:new-issue' })
+    })
+    expect(kit.toasts).toEqual(['Pull main is running: /issues:new-issue not run.', 'Pulled main from origin.'])
+    expect(kit.runs).toEqual([])
+    kit.toasts.length = 0
+    await ui.press({ key: 'toolbar:new-issue' })
+    await during('run:new-issue', async () => {
+      await ui.press({ key: 'toolbar:pull' })
+      await ui.press({ key: 'action:40' })
+      await ui.press({ key: 'run:40' })
+    })
+    expect(kit.toasts).toEqual([
+      '/issues:new-issue is running: Pull main not run.',
+      '/issues:new-issue is running: /implement #40 not run.',
+    ])
+    expect(world.draft).toBe(NEW_ISSUE)
     await ui.unmount()
   }
 })

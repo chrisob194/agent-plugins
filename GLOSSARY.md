@@ -1,6 +1,6 @@
 # agent-plugins
 
-Claude Code mods that surface a repo's work (issues, triage state) beside the chat and start Matt Pocock's skills on it.
+Claude Code mods that surface a repo's work (issues, triage state) beside the chat and start skills on it: Matt Pocock's, and one of their own.
 
 ## Language
 
@@ -21,11 +21,11 @@ One run of the **Tracker**'s CI on a commit, with a state such as running, passe
 _Avoid_: workflow run, build, job (a pipeline's step)
 
 **Action**:
-A button on the issues pane that clears the session and starts one of Matt Pocock's skills.
+What the issues pane does after a confirm to put a skill to work: **Alignment**, clear the session, switch the model, start the skill. Triage, Implement and Wayfind sit on an issue's card and run one of Matt Pocock's skills on it. New issue belongs to no issue: a **Toolbar button** opens its confirm, and it leaves this plugin's own skill in the prompt box, for the user to complete and send.
 _Avoid_: command, shortcut
 
 **Toolbar button**:
-An icon in the issues pane's header that runs one operation on the whole pane or the local clone (refresh, switch, pull). Unlike an **Action**, it belongs to no issue, starts no skill and leaves the session as it is.
+An icon in the issues pane's header, belonging to no issue. It runs one operation on the whole pane or the local clone and leaves the session as it is (refresh, switch, pull), or opens the confirm of an **Action** that belongs to no issue (New issue).
 _Avoid_: action, tool, command
 
 **Drift**:
