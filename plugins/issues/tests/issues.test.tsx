@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import type { On, SessionInfo, SessionState, SettingsSource } from 'claude-code'
+import type { On, PromptFillResult, SessionInfo, SessionState, SettingsSource } from 'claude-code'
 import type { TestBody } from 'claude-code/testing'
 
 import type { MergeRequestFilter } from '../types'
@@ -300,8 +300,8 @@ type World = {
   modelRefusal?: string
   // the draft in the prompt box
   draft: string
-  // false while a dialog holds the keys: no fill lands
-  isBoxOpen: boolean
+  // why no fill lands, when set
+  fillRefusal?: PromptFillResult['refusal']
 }
 
 const ok = (body: unknown) => ({
@@ -442,7 +442,7 @@ const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
   })
   on('prompt.read', () => ({ value: { text: world.draft, cursor: world.draft.length } }))
   on('prompt.fill', (_, e) => {
-    if (!world.isBoxOpen) return { isFilled: false, refusal: 'dialog' }
+    if (world.fillRefusal !== undefined) return { isFilled: false, refusal: world.fillRefusal }
     world.draft = e.text
     world.log.push(`fill ${e.text}`)
     return { isFilled: true }
@@ -526,7 +526,6 @@ const newWorld = (tracker: Tracker = 'gitlab'): World => ({
   model: 'fable',
   defaultModel: 'fable',
   draft: '',
-  isBoxOpen: true,
 })
 const withOptions = (options: Record<string, unknown>) => ({ 'issues@agent-plugins': { options } })
 
@@ -2506,7 +2505,7 @@ for (const [name, draft, filled] of [
 test('New issue that cannot fill the prompt says what to type', async ($, on) => {
   const world = newWorld()
   const kit = await setup($, on, world)
-  world.isBoxOpen = false
+  world.fillRefusal = 'dialog'
   for (const surface of SURFACES) {
     await startOver($, kit, world, {})
     const ui = await openNewIssue($, surface)

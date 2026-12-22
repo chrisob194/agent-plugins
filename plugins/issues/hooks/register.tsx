@@ -9,7 +9,7 @@ import type {
   MergeRequest,
   MergeRequestFilter,
   MergeRequestPages,
-  Models,
+  ModelKey,
   Pipeline,
   PipelineState,
   Roles,
@@ -46,14 +46,12 @@ const actionsOf = (roles: Roles) => [
   { label: roles.readyForAgent, button: 'Implement', command: 'mattpocock-skills:implement', modelKey: 'implement' },
   { label: roles.wayfinderMap, button: 'Wayfind', command: 'mattpocock-skills:wayfinder', modelKey: 'wayfind' },
 ] as const
-type Action = ReturnType<typeof actionsOf>[number]
-// The Actions' own entries in the models option.
-type ModelKey = Exclude<keyof Models, 'isOffered' | 'default'>
+type CardAction = ReturnType<typeof actionsOf>[number]
 // Matt Pocock's skills, which this plugin's new-issue leans on.
 const SKILLS_PREFIX = 'mattpocock-skills:'
 const NEW_ISSUE = 'new-issue'
 const NEW_ISSUE_COMMAND = '/issues:new-issue'
-const slash = (action: Action, number: number) => `/${action.command.split(':')[1]} #${number}`
+const slash = (action: CardAction, number: number) => `/${action.command.split(':')[1]} #${number}`
 // Each tracker's own words (GitHub's Actions stays in the UI: Action names the skill buttons); GitLab's before the first refresh.
 const WORDS: Record<
   TrackerName,
@@ -161,7 +159,7 @@ const startAction = async ($: EngineInterface, shown: string, model: string, lau
   }
 }
 
-// The New issue Action's last step: writes the command before the draft and leaves the Enter to the person.
+// Fills instead of running: only the person can add the idea, and the Enter is theirs.
 const prepareNewIssue = async ($: EngineInterface) => {
   // read this late, so what was typed while the Action started is kept; /clear leaves the draft in the box
   const { text } = await $.prompt.read()
@@ -652,7 +650,7 @@ export const register: Register = (on, options) => {
       surface: e.surface,
       isFocused: e.props.isFocused,
     })
-    // The row that asks before an Action, in its card or under the toolbar.
+    // One row for every Action, so a card's and the toolbar's ask in the same words.
     const confirmRow = (target: ConfirmTarget, button: string, modelKey: ModelKey, run: (model: string) => Promise<void>) => {
       const { isOffered, ...preselected } = snap.models
       const model = isOffered ? (picked ?? preselected[modelKey]) : SESSION

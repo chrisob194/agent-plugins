@@ -1,6 +1,6 @@
 # agent-plugins
 
-Claude Code mods that surface a repo's work (issues, triage state) beside the chat and start Matt Pocock's skills on it.
+Claude Code mods that surface a repo's work (issues, triage state) beside the chat and start skills on it: Matt Pocock's, and one of their own.
 
 ## Language
 

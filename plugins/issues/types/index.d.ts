@@ -62,6 +62,8 @@ export type Models = {
   wayfind: string
   newIssue: string
 }
+// The entries of the Actions that have a model option of their own.
+export type ModelKey = Exclude<keyof Models, 'isOffered' | 'default'>
 export type Snapshot = {
   project: string
   // null until the first successful refresh

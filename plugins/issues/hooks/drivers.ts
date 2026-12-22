@@ -1,6 +1,6 @@
 import type { PluginOptions } from 'claude-code'
 
-import type { Issue, Label, MergeRequest, MergeRequestPages, Models, Pipeline, PipelineState, Roles, TrackerName } from '../types'
+import type { Issue, Label, MergeRequest, MergeRequestPages, ModelKey, Models, Pipeline, PipelineState, Roles, TrackerName } from '../types'
 import { DEFAULT_MODELS } from './model'
 
 // A failure whose message is what the pane and the summary row show.
@@ -365,7 +365,7 @@ const ROLE_OPTIONS: Record<keyof Roles, string> = {
 }
 
 // Each Action's own model option.
-const MODEL_OPTIONS: Record<Exclude<keyof Models, 'isOffered' | 'default'>, string> = {
+const MODEL_OPTIONS: Record<ModelKey, string> = {
   triage: 'triageModel',
   implement: 'implementModel',
   wayfind: 'wayfindModel',

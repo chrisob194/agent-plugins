@@ -42,13 +42,13 @@ Breadth-first: walk the whole idea and list every decision it leaves open before
 
 With fog on the list, go to step 4: grilling waits for the skill you hand over to.
 
-With decisions of the user's, call the Skill tool twice, for "grilling" and "domain-modeling", and grill on those alone. End your turn on the questions: the route comes after the answers, since they can change the slices. A question the user leaves unanswered, or tells you to skip, stays an **open question**: move on without it. Answers can open new decisions: sort those too.
+With decisions of the user's, call the Skill tool twice, for "grilling" and "domain-modeling", and grill on those alone. End your turn on the questions: the route comes after the answers, since they can change the slices. A question the user leaves unanswered, or tells you to skip, stays an **open question**: move on without it. Answers can open new decisions: sort those too. Once each of them is answered or skipped the grilling is over: go on to step 4 without asking for a confirmation.
 
-Done when every decision is fog, settled, or an open question.
+Done when the list has fog, or when every decision is settled or an open question.
 
 ## 4. Derive the route
 
-List the **vertical slices** of the work: each a narrow but complete path through every layer, verifiable on its own. A session holds the slices that fit in one fresh context window, tests and review included. Read the route off the two lists, never off a feeling of how hard the idea is:
+List the **vertical slices** of the work: each a narrow but complete path through every layer, verifiable on its own. A session holds the slices that fit in one fresh context window, tests and review included. The list is done when the slices together cover the whole idea. Read the route off the two lists, whatever the idea's apparent difficulty:
 
 | What the lists show | Route |
 | --- | --- |
@@ -56,7 +56,7 @@ List the **vertical slices** of the work: each a narrow but complete path throug
 | No fog, more slices than one session holds | Publish nothing. The commands to type are `/mattpocock-skills:to-spec`, then `/mattpocock-skills:to-tickets`. |
 | No fog, one session's work | Publish one issue: step 5. |
 
-Only the user can start those skills. On a handover, end with the command, to type **in this session** so it keeps this context, and the reason: the fog, or the slices, listed. Then stop.
+Only the user can start those skills. On a handover, end with the command, to type **in this session** so it keeps this context, and the reason: the fog, or the slices, listed. Add the assumptions and the open questions, so the next skill starts from them. Then stop.
 
 ## 5. Publish the issue
 
@@ -107,4 +107,4 @@ Done when the issue, read back from the tracker, has the whole body and both lab
 
 ## 6. Report
 
-The issue's link, its state label, the route and the reason for it, the assumptions, and the open questions when there are any.
+The issue's link, its state label, the route and the reason for it, the assumptions, and the open questions when there are any. When the grilling edited the glossary or an ADR, on any route, name the files: they are uncommitted, and the issue may use their terms.
