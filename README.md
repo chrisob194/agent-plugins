@@ -92,7 +92,14 @@ Choose the **local** scope (or install at user scope and disable it by default),
 ## Developing
 
 ```
+bun run typecheck
+bun run test
 claude plugin validate plugins/issues
-claude plugin test plugins/issues
 claude --plugin-dir plugins/issues
 ```
+
+`bun run typecheck` checks the issues plugin with `bun check`, the type checker built into Bun: use the Bun version pinned in `package.json` (1.5.0), there is nothing to install. `bun run test` runs `claude plugin test` on it (`bun test`, without `run`, is Bun's own test runner).
+
+The types of the `claude-code` module are not in npm or in this repo: Claude Code writes them to `plugins/issues/.claude-plugin/types/`, which git ignores, when an interactive session loads the plugin from its folder. To generate them, or to update them after a Claude Code update, run `claude --plugin-dir plugins/issues` in the main checkout and exit once the prompt appears. `claude -p`, `claude plugin validate` and `claude plugin test` do not write them.
+
+In a linked worktree without the types, `bun run typecheck` copies them from the main checkout. It does not refresh a copy already there: delete the `types` folder to get a new one.
