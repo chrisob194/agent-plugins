@@ -1,0 +1,12 @@
+{
+  "name": "agent-plugins",
+  "private": true,
+  "packageManager": "bun@1.5.0",
+  "engines": {
+    "bun": "1.5.0"
+  },
+  "scripts": {
+    "typecheck": "bun check -p plugins/issues",
+    "test": "claude plugin test plugins/issues"
+  }
+}
