@@ -50,16 +50,22 @@ export const readBranch = async (run: Run, defaultBranch: string): Promise<Branc
   }
 }
 
-// Why the default branch cannot be fast-forwarded here, read after a fetch; undefined when it can.
-const blocker = async (run: Run, { remote, defaultBranch, branch }: BranchState): Promise<string | undefined> => {
-  const drift = await driftOf(run, remote, defaultBranch)
-  if (drift && drift.ahead > 0 && drift.behind > 0) return `${defaultBranch} has diverged from ${remote}/${defaultBranch}`
+// Why the default branch cannot be switched to here, or moved from another branch; undefined when it can.
+const heldElsewhere = async (run: Run, { defaultBranch, branch }: BranchState): Promise<string | undefined> => {
   if (branch === defaultBranch) return undefined
   // this worktree is on another branch, so a worktree holding the default branch is another one
   const listed = await git(run, 'worktree', 'list', '--porcelain')
   if (listed.stdout.split('\n').includes(`branch refs/heads/${defaultBranch}`))
     return `${defaultBranch} is checked out in another worktree`
   return undefined
+}
+
+// Why the default branch cannot be fast-forwarded here, read after a fetch; undefined when it can.
+const blocker = async (run: Run, state: BranchState): Promise<string | undefined> => {
+  const { remote, defaultBranch } = state
+  const drift = await driftOf(run, remote, defaultBranch)
+  if (drift && drift.ahead > 0 && drift.behind > 0) return `${defaultBranch} has diverged from ${remote}/${defaultBranch}`
+  return heldElsewhere(run, state)
 }
 
 // Fast-forward only, so a Pull never rewrites local commits; answers the toast.
@@ -76,6 +82,18 @@ export const pull = async (run: Run, defaultBranch: string): Promise<string> => 
       ? await git(run, 'merge', '--ff-only', `${remote}/${defaultBranch}`)
       : await git(run, 'fetch', remote, `${defaultBranch}:${defaultBranch}`)
   return ran.exitCode === 0 ? `Pulled ${defaultBranch} from ${remote}.` : `Pulling ${defaultBranch} failed: ${said(ran)}`
+}
+
+// Only a git switch, never fetching, pulling or stashing; answers the toast.
+export const switchToDefault = async (run: Run, defaultBranch: string): Promise<string> => {
+  const state = await readBranch(run, defaultBranch)
+  if (!state) return 'No git remote in this folder: nothing switched.'
+  if (state.branch === defaultBranch) return `Already on ${defaultBranch}.`
+  if (state.dirty) return `Uncommitted changes on ${state.branch}: commit or stash first.`
+  const reason = await heldElsewhere(run, state)
+  if (reason !== undefined) return `${reason}: nothing switched.`
+  const ran = await git(run, 'switch', defaultBranch)
+  return ran.exitCode === 0 ? `Switched to ${defaultBranch}.` : `git switch ${defaultBranch} failed: ${said(ran)}`
 }
 
 // Alignment, never stashing: the refusal's toast (naming `shown`, the skill), undefined when the skill may run.

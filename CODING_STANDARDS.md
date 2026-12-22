@@ -13,7 +13,7 @@ if (state?.status !== 'idle') return refuse()
 if (state?.status === 'busy') return refuse()
 ```
 
-Example: `runAction` in `plugins/issues/hooks/register.tsx`.
+Example: `isIdle` in `plugins/issues/hooks/register.tsx`.
 
 ## Mocks use the engine's real types
 
