@@ -1931,6 +1931,13 @@ const PRESELECTED: readonly (readonly [string, Record<string, unknown>, number, 
   ['triageModel for Triage', { defaultModel: 'haiku', triageModel: 'sonnet' }, 35, 'sonnet', CHOICES],
   ['implementModel for Implement', { implementModel: 'session' }, 40, 'session', CHOICES],
   ['wayfindModel for Wayfind', { wayfindModel: 'sonnet' }, 50, 'sonnet', CHOICES],
+  [
+    'the Action\'s own option, with a defaultModel no Action uses still listed',
+    { defaultModel: 'claude-fable-5-2', triageModel: 'opus', implementModel: 'haiku', wayfindModel: 'opus' },
+    40,
+    'haiku',
+    [...CHOICES, 'claude-fable-5-2'],
+  ],
   ['a full model id, listed too', { implementModel: 'claude-opus-5-6' }, 40, 'claude-opus-5-6', [...CHOICES, 'claude-opus-5-6']],
 ]
 for (const [name, options, number, value, choices] of PRESELECTED)
@@ -2042,6 +2049,26 @@ test('a /model that cannot run at all runs no skill and says so', async ($, on) 
     expect(kit.runs).toEqual(['/clear'])
     expect(kit.toasts).toHaveLength(1)
     expect(kit.toasts[0]).toMatch(/^\/implement #40 not run: \/model opus failed: ./)
+    await ui.unmount()
+  }
+})
+
+test('a second Action confirmed while the first one starts is refused with a toast', async ($, on) => {
+  const world = newWorld()
+  world.modelRefusal = ''
+  const kit = await setup($, on, world)
+  for (const surface of SURFACES) {
+    await startOver($, kit, world, {})
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'action:40' })
+    const first = ui.press({ key: 'run:40' })
+    await kit.clock.settle()
+    await ui.press({ key: 'action:35' })
+    await ui.press({ key: 'run:35' })
+    expect(kit.toasts).toEqual(['Another action is starting: /triage #35 not run.'])
+    await kit.clock.advance(5_000)
+    await first
+    expect(kit.runs).toEqual(['/clear', '/model opus'])
     await ui.unmount()
   }
 })

@@ -5,8 +5,9 @@ import type { Models } from '../types'
 // The picker's value that runs no /model.
 export const SESSION = 'session'
 export const CHOICES = ['opus', 'sonnet', 'haiku', SESSION]
-export const DEFAULT_MODELS: Models = { isOffered: true, triage: 'opus', implement: 'opus', wayfind: 'opus' }
+export const DEFAULT_MODELS: Models = { isOffered: true, default: 'opus', triage: 'opus', implement: 'opus', wayfind: 'opus' }
 
+// shortcut: the outcome is read from the row's kind and markup, which the types leave open; replace when $.command.run answers it
 const ANSWER_MS = 5_000
 
 // The transcript row a command leaves, as session.append hands it.
@@ -29,16 +30,17 @@ export const hearRow = (row: Row) => {
   awaited.settle(row.type === 'user' ? undefined : said.trim() || 'it gave no reason.')
 }
 
-// Runs /model and answers why it failed, undefined when it took: $.command.run resolves the same either way, so the row decides.
-// A function declaration: the engine follows $ past an import into nothing else.
+// Answers why /model failed, undefined when it took; a function declaration, as the engine follows $ past an import into nothing else.
 export async function switchModel($: EngineInterface, model: string): Promise<string | undefined> {
-  const answer = new Promise<string | undefined>(settle => {
-    awaited = { model, isEchoed: false, settle }
+  let settle: (failure: string | undefined) => void = () => {}
+  const answer = new Promise<string | undefined>(resolve => {
+    settle = resolve
   })
+  awaited = { model, isEchoed: false, settle }
   try {
     await $.command.run({ command: 'model', args: model })
     // the row can land after the run resolves
-    const timer = $.clock.after(ANSWER_MS, () => awaited?.settle('it gave no answer.'))
+    const timer = $.clock.after(ANSWER_MS, () => settle('it gave no answer.'))
     const failure = await answer
     timer.cancel()
     return failure

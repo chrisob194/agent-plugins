@@ -364,6 +364,13 @@ const ROLE_OPTIONS: Record<keyof Roles, string> = {
   wayfinderMap: 'wayfinderMapLabel',
 }
 
+// Each Action's own model option.
+const MODEL_OPTIONS: Record<Exclude<keyof Models, 'isOffered' | 'default'>, string> = {
+  triage: 'triageModel',
+  implement: 'implementModel',
+  wayfind: 'wayfindModel',
+}
+
 // This plugin's entry in one source's pluginConfigs: installed as issues@<marketplace>, issues@inline by --plugin-dir.
 const ownOptions = (pluginConfigs: unknown): Record<string, unknown> | undefined => {
   if (typeof pluginConfigs !== 'object' || pluginConfigs === null) return undefined
@@ -385,12 +392,10 @@ export const resolveConfig = (sources: unknown[], loaded: PluginOptions): Config
   const roles = { ...DEFAULT_ROLES }
   for (const role of Object.keys(ROLE_OPTIONS) as (keyof Roles)[])
     roles[role] = text(ROLE_OPTIONS[role], DEFAULT_ROLES[role])
-  const models: Models = {
-    isOffered: options.modelPicker !== false,
-    triage: text('triageModel', text('defaultModel', DEFAULT_MODELS.triage)),
-    implement: text('implementModel', text('defaultModel', DEFAULT_MODELS.implement)),
-    wayfind: text('wayfindModel', text('defaultModel', DEFAULT_MODELS.wayfind)),
-  }
+  const models = { ...DEFAULT_MODELS, isOffered: options.modelPicker !== false }
+  models.default = text('defaultModel', DEFAULT_MODELS.default)
+  for (const key of Object.keys(MODEL_OPTIONS) as (keyof typeof MODEL_OPTIONS)[])
+    models[key] = text(MODEL_OPTIONS[key], models.default)
   return { tracker: tracker in DRIVERS ? (tracker as TrackerName) : 'auto', roles, models }
 }
 

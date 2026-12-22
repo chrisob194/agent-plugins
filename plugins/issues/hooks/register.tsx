@@ -38,9 +38,9 @@ const TONES: Record<Tone, string | undefined> = {
 const triageOf = (roles: Roles) => [roles.needsTriage, roles.readyForAgent, roles.readyForHuman]
 // The next skill for an issue, from the first of its labels found here.
 const actionsOf = (roles: Roles) => [
-  { label: roles.needsTriage, button: 'Triage', command: 'mattpocock-skills:triage', model: 'triage' },
-  { label: roles.readyForAgent, button: 'Implement', command: 'mattpocock-skills:implement', model: 'implement' },
-  { label: roles.wayfinderMap, button: 'Wayfind', command: 'mattpocock-skills:wayfinder', model: 'wayfind' },
+  { label: roles.needsTriage, button: 'Triage', command: 'mattpocock-skills:triage', modelKey: 'triage' },
+  { label: roles.readyForAgent, button: 'Implement', command: 'mattpocock-skills:implement', modelKey: 'implement' },
+  { label: roles.wayfinderMap, button: 'Wayfind', command: 'mattpocock-skills:wayfinder', modelKey: 'wayfind' },
 ] as const
 type Action = ReturnType<typeof actionsOf>[number]
 const slash = (action: Action, number: number) => `/${action.command.split(':')[1]} #${number}`
@@ -92,7 +92,7 @@ const filter = atom({ plugin: 'issues', key: 'filter' } as const, null)
 const nextCheckAt = atom({ plugin: 'issues', key: 'nextCheckAt' } as const, 0)
 const detected = atom({ plugin: 'issues', key: 'detected' } as const, [])
 const confirming = atom({ plugin: 'issues', key: 'confirming' } as const, null)
-const picked = atom({ plugin: 'issues', key: 'picked' } as const, null)
+const pickedModel = atom({ plugin: 'issues', key: 'pickedModel' } as const, null)
 const branch = atom({ plugin: 'issues', key: 'branch' } as const, null)
 const tab = atom({ plugin: 'issues', key: 'tab' } as const, 'issues')
 const mergeRequestFilter = atom({ plugin: 'issues', key: 'mergeRequestFilter' } as const, 'open')
@@ -115,9 +115,12 @@ const confirmText = (shown: string, state: BranchState | null) => {
 
 // Opens a card's confirm row, or closes it with null; a pick never outlives its row.
 const confirm = async ($: EngineInterface, number: number | null) => {
-  await update($, picked, () => null)
+  await update($, pickedModel, () => null)
   await update($, confirming, () => number)
 }
+
+// One Action starts at a time: two would align, clear and switch the model over each other.
+let isStarting = false
 
 const runAction = async ($: EngineInterface, action: Action, number: number, model: string) => {
   await confirm($, null)
@@ -127,6 +130,19 @@ const runAction = async ($: EngineInterface, action: Action, number: number, mod
     await $.ui.toast(`Claude is working: run ${shown} again when the turn ends.`)
     return
   }
+  if (isStarting) {
+    await $.ui.toast(`Another action is starting: ${shown} not run.`)
+    return
+  }
+  isStarting = true
+  try {
+    await startAction($, shown, action, number, model)
+  } finally {
+    isStarting = false
+  }
+}
+
+const startAction = async ($: EngineInterface, shown: string, action: Action, number: number, model: string) => {
   const { defaultBranch } = await read($, snapshot)
   const refusal =
     defaultBranch === null
@@ -522,7 +538,7 @@ export const register: Register = (on, options) => {
     const nextAt = await read($, nextCheckAt)
     const now = await $.clock.now()
     const confirmingNumber = await read($, confirming)
-    const pickedModel = await read($, picked)
+    const picked = await read($, pickedModel)
     const state = await read($, branch)
     const commands = new Set((await $.command.list()).map(one => one.name))
     const isTerminal = e.surface === 'terminal'
@@ -818,7 +834,7 @@ export const register: Register = (on, options) => {
       const action = first && commands.has(first.command) ? first : undefined
       const linked = open.find(mr => mr.issue === one.number)
       const { isOffered, ...preselected } = snap.models
-      const model = !isOffered || !action ? SESSION : (pickedModel ?? preselected[action.model])
+      const model = !isOffered || !action ? SESSION : (picked ?? preselected[action.modelKey])
       return (
         <Box
           flexDirection="column"
@@ -859,7 +875,7 @@ export const register: Register = (on, options) => {
                     label="Model"
                     value={model}
                     options={[...new Set([...CHOICES, ...Object.values(preselected)])].map(value => ({ value }))}
-                    onSelect={value => update($, picked, () => value)}
+                    onSelect={value => update($, pickedModel, () => value)}
                   />
                 )}
                 <Button key={`run:${one.number}`} variant="primary" onPress={() => runAction($, action, one.number, model)}>

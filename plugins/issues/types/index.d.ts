@@ -53,6 +53,8 @@ export type Roles = {
 export type Models = {
   // false: no picker, and Actions run on the session's model
   isOffered: boolean
+  // where an Action with no option of its own starts
+  default: string
   triage: string
   implement: string
   wayfind: string
@@ -113,7 +115,7 @@ declare module 'claude-code' {
       // number of the card asking to confirm its action, null when none asks
       confirming: number | null
       // the model picked in that card, null until one is
-      picked: string | null
+      pickedModel: string | null
       // null outside a git repo, without a remote, or before the default branch is known
       branch: BranchState | null
       tab: Tab
