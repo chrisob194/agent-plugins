@@ -304,6 +304,8 @@ type World = {
   fillRefusal?: PromptFillResult['refusal']
   // the session's transcript file; empty when it keeps none
   transcriptPath: SessionInfo['transcriptPath']
+  // false before the first message is written to it
+  hasTranscript: boolean
   // what `claude plugin list --json` answers
   plugins: unknown
   // the claude -p runs, and how the next one ends
@@ -445,6 +447,8 @@ const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
   on('settings.read', (_, e) => ({
     value: { pluginConfigs: e.source === 'local' ? world.pluginConfigs : world.otherConfigs[e.source ?? 'user'] },
   }))
+  on('session.cwd', () => ({ value: '/work/repo/packages/app' }))
+  on('fs.exists', () => ({ value: world.hasTranscript }))
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
     return { value: undefined }
@@ -546,6 +550,7 @@ const newWorld = (tracker: Tracker = 'gitlab'): World => ({
   defaultModel: 'fable',
   draft: '',
   transcriptPath: '/home/me/.claude/projects/-repo/5e55-10n.jsonl',
+  hasTranscript: true,
   plugins: [
     { id: 'mattpocock-skills@other', enabled: false, installPath: '/plugins/disabled' },
     { id: 'mattpocock-skills@mattpocock', enabled: true, installPath: '/plugins/matt' },
@@ -2809,7 +2814,7 @@ const RETRO_ENDS: readonly (readonly [string, Partial<World>, string | RegExp])[
   ['finds no skills folder', { plugins: [] }, "Retro failed: the folder of Matt Pocock's skills was not found."],
 ]
 for (const [name, ends, toast] of RETRO_ENDS)
-  test(`a forked retro that ${name} says so, without a refresh, and another can start`, async ($, on) => {
+  test(`a forked retro that ${name} says so, and another can start; only one that failed, and may have published, refreshes`, async ($, on) => {
     const world = Object.assign(retroWorld(), ends)
     const kit = await setup($, on, world)
     for (const surface of SURFACES) {
@@ -2825,14 +2830,54 @@ for (const [name, ends, toast] of RETRO_ENDS)
         expect(kit.toasts[0]).toBe(STARTED)
         expect(kit.toasts[1]).toMatch(typeof toast === 'string' ? exactly(toast) : toast)
       }
-      expect(world.issueCalls).toBe(before)
+      expect(world.issueCalls).toBe('forkEnds' in ends && name === 'finds nothing' ? before : before + 2)
       await ui.unmount()
     }
   })
 
+const plugin = (scope: string, version: string, projectPath?: string, enabled = true) => ({
+  id: 'mattpocock-skills@mattpocock', scope, enabled, projectPath, installPath: `/plugins/${version}`,
+})
+const COPIES: readonly (readonly [string, unknown[], string])[] = [
+  ['the project over the user', [plugin('project', '1', '/work/other'), plugin('user', '2'), plugin('project', '3', '/work/repo')], '/plugins/3'],
+  ['the nearest project', [plugin('project', '1', '/work/repo'), plugin('project', '2', '/work/repo/packages/app')], '/plugins/2'],
+  ['the user over another project', [plugin('project', '1', '/work/rep'), plugin('user', '2')], '/plugins/2'],
+  ['any enabled one last', [plugin('project', '1', '/work/repo', false), plugin('project', '2', '/work/other')], '/plugins/2'],
+]
+for (const [name, plugins, dir] of COPIES)
+  test(`the fork loads the installed copy of the skills of ${name}`, async ($, on) => {
+    const world = Object.assign(retroWorld(), { plugins })
+    const kit = await setup($, on, world)
+    for (const surface of SURFACES) {
+      world.forks = []
+      const ui = await openRetro($, surface)
+      await ui.press({ key: 'fork:retro' })
+      await kit.clock.settle()
+      expect(after(world.forks[0]!.argv, '--plugin-dir')).toEqual([dir])
+      await ui.unmount()
+    }
+  })
+
+test('retroModel is read when the row opens, before any refresh has', async ($, on) => {
+  const world = retroWorld()
+  world.pluginConfigs = withOptions({ retroModel: 'sonnet' })
+  let release = () => {}
+  world.hold = new Promise(resolve => (release = resolve))
+  const kit = await setup($, on, world)
+  for (const surface of SURFACES) {
+    const ui = await openRetro($, surface)
+    expect(await ui.find({ type: 'Text', text: /^Retro in a fork on sonnet$/ })).toBeDefined()
+    await ui.press({ key: 'cancel:retro' })
+    await ui.unmount()
+  }
+  release()
+  await kit.clock.settle()
+})
+
 const FORK_REFUSED: readonly (readonly [string, Partial<World>, string])[] = [
   ['Claude busy', { status: 'busy' }, 'Claude is working: run /retro again when the turn ends.'],
   ['Claude waiting', { status: 'waiting' }, 'Claude is working: run /retro again when the turn ends.'],
+  ['a transcript not written yet', { hasTranscript: false }, 'This session has no transcript on this machine: nothing to fork.'],
   ['no transcript', { transcriptPath: '' }, 'This session has no transcript on this machine: nothing to fork.'],
 ]
 for (const [name, state, toast] of FORK_REFUSED)

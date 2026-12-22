@@ -1,6 +1,6 @@
 import type { Run } from './drivers'
 
-const SKILLS = 'mattpocock-skills'
+export const SKILLS = 'mattpocock-skills'
 export const RETRO_COMMAND = `${SKILLS}:retro`
 // The longest the engine lets a process run.
 export const FORK_MS = 600_000
@@ -36,11 +36,17 @@ export const forkArgv = (fork: { sessionId: string; model: string; cli: string; 
 // The transcript's file name, without its extension, is the session's id; undefined when the session keeps none.
 export const sessionIdOf = (transcriptPath: string) => /([^/\\]+)\.jsonl$/.exec(transcriptPath)?.[1]
 
-// Where the enabled copy of Matt Pocock's skills is installed, whatever its marketplace.
-export const findSkillsDir = async (run: Run): Promise<string> => {
+type InstalledPlugin = { id: string; scope: string; enabled: boolean; projectPath?: string; installPath: string }
+
+// Where the copy of Matt Pocock's skills this folder uses is installed, whatever its marketplace.
+export const findSkillsDir = async (run: Run, cwd: string): Promise<string> => {
   const ran = await run(['claude', 'plugin', 'list', '--json'])
-  const plugins = JSON.parse(ran.stdout) as { id: string; enabled: boolean; installPath: string }[]
-  const found = plugins.find(one => one.enabled && one.id.startsWith(`${SKILLS}@`))
+  const copies = (JSON.parse(ran.stdout) as InstalledPlugin[]).filter(one => one.enabled && one.id.startsWith(`${SKILLS}@`))
+  // the list holds every project's copy, each perhaps at its own version
+  const [nearest] = copies
+    .filter(({ projectPath: path }) => path !== undefined && (cwd === path || cwd.startsWith(`${path}/`)))
+    .sort((a, b) => b.projectPath!.length - a.projectPath!.length)
+  const found = nearest ?? copies.find(one => one.scope === 'user') ?? copies[0]
   if (!found) throw new Error("the folder of Matt Pocock's skills was not found.")
   return found.installPath
 }

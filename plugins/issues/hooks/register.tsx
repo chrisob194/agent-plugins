@@ -21,7 +21,7 @@ import type { Config, Driver, Run } from './drivers'
 import { align, changesBranch, describe, pull, readBranch, switchToDefault } from './git'
 import type { Tone } from './git'
 import { CHOICES, DEFAULT_MODELS, DEFAULT_RETRO_MODEL, SESSION, hearRow, switchModel } from './model'
-import { FORK_MS, RETRO_COMMAND, findSkillsDir, forkArgv, readForkEnd, sessionIdOf } from './retro'
+import { FORK_MS, RETRO_COMMAND, SKILLS, findSkillsDir, forkArgv, readForkEnd, sessionIdOf } from './retro'
 import { drawToolbar, followFocus, runExclusively } from './toolbar'
 import type { ToolbarButton } from './toolbar'
 
@@ -49,7 +49,7 @@ const actionsOf = (roles: Roles) => [
 ] as const
 type CardAction = ReturnType<typeof actionsOf>[number]
 // Matt Pocock's skills, which this plugin's new-issue leans on.
-const SKILLS_PREFIX = 'mattpocock-skills:'
+const SKILLS_PREFIX = `${SKILLS}:`
 const NEW_ISSUE = 'new-issue'
 const NEW_ISSUE_COMMAND = '/issues:new-issue'
 const RETRO = 'retro'
@@ -127,7 +127,7 @@ const confirm = async ($: EngineInterface, target: ConfirmTarget | null) => {
 const isIdle = async ($: EngineInterface) => (await $.session.info()).state?.status === 'idle'
 
 // Closes the confirm row and answers whether Claude is idle, with a toast when not; shown names the refused work.
-const closeWhenIdle = async ($: EngineInterface, shown: string) => {
+const closeAndCheckIdle = async ($: EngineInterface, shown: string) => {
   await confirm($, null)
   // $.command.run would queue until idle (a turn, or a prompt waiting mid-turn): refuse instead.
   const idle = await isIdle($)
@@ -136,7 +136,7 @@ const closeWhenIdle = async ($: EngineInterface, shown: string) => {
 }
 
 const runWhenIdle = async ($: EngineInterface, shown: string, work: () => Promise<void>) => {
-  if (!(await closeWhenIdle($, shown))) return
+  if (!(await closeAndCheckIdle($, shown))) return
   // one Action starts at a time: two would align, clear and switch the model over each other
   await runExclusively($, { key: shown, name: shown }, work)
 }
@@ -181,6 +181,13 @@ const startAction = async ($: EngineInterface, shown: string, model: string, lau
   }
 }
 
+// Reads the model before the row names it: the snapshot has none until a session's first refresh.
+const askRetro = async ($: EngineInterface) => {
+  const { retroModel } = await readConfig($)
+  await update($, snapshot, prev => ({ ...prev, retroModel }))
+  await confirm($, RETRO)
+}
+
 // Outlives a /clear, which keeps the module: one forked retro at a time.
 let isForkRunning = false
 // Longer than the default: the link is what the person waited for.
@@ -188,9 +195,11 @@ const FORK_TOAST = { timeoutMs: 20_000 }
 
 // The retro in a copy of the session: this one gets no message and keeps its model.
 const retroInFork = async ($: EngineInterface) => {
-  if (!(await closeWhenIdle($, '/retro'))) return
-  const sessionId = sessionIdOf((await $.session.info()).transcriptPath)
-  if (sessionId === undefined) {
+  if (!(await closeAndCheckIdle($, '/retro'))) return
+  const { transcriptPath } = await $.session.info()
+  const sessionId = sessionIdOf(transcriptPath)
+  // a session with no message yet has the path, not the file
+  if (sessionId === undefined || !(await $.fs.exists(transcriptPath))) {
     await $.ui.toast('This session has no transcript on this machine: nothing to fork.')
     return
   }
@@ -209,7 +218,7 @@ const finishFork = async ($: EngineInterface, sessionId: string, model: string) 
   try {
     const run = runIn($)
     const { cli } = await driverOf($)
-    const skillsDir = await findSkillsDir(run)
+    const skillsDir = await findSkillsDir(run, await $.session.cwd())
     const end = readForkEnd(await $.process.run(forkArgv({ sessionId, model, cli, skillsDir }), { timeoutMs: FORK_MS, stdin: '' }))
     if ('reason' in end) {
       await $.ui.toast(`Retro published no issue: ${end.reason}`, FORK_TOAST)
@@ -219,6 +228,8 @@ const finishFork = async ($: EngineInterface, sessionId: string, model: string) 
     void refresh($, 'after a retro')
   } catch (err) {
     await $.ui.toast(`Retro failed: ${messageOf(err)}`, FORK_TOAST)
+    // it may have published before it broke
+    void refresh($, 'after a retro')
   } finally {
     isForkRunning = false
   }
@@ -503,7 +514,7 @@ const toolbarOf = ($: EngineInterface, hasSkills: boolean, hasRetro: boolean): r
     tooltip: () => 'Retro',
     isShown: () => hasRetro,
     isExclusive: false,
-    run: () => confirm($, RETRO),
+    run: () => askRetro($),
   },
 ]
 
@@ -728,7 +739,6 @@ export const register: Register = (on, options) => {
       surface: e.surface,
       isFocused: e.props.isFocused,
     })
-    // Every confirm row: its controls, then Cancel.
     const askRow = (target: ConfirmTarget, controls: RenderChildren) => (
       <Box flexWrap="wrap" justifyContent="flex-end" alignItems="flex-start" columnGap={1}>
         {controls}
