@@ -11,14 +11,16 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-24.04
+    # An image tag can't be read from package.json: the version step keeps the two equal.
+    container: oven/bun:1.5.0
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: package.json
+      - name: Check the Bun version
+        run: |
+          bun -e 'const want = (await Bun.file("package.json").json()).packageManager; if (want !== `bun@${Bun.version}`) { console.error(`image has bun@${Bun.version}, package.json wants ${want}`); process.exit(1) }'
       - name: Install Claude Code
-        run: npm install --global @anthropic-ai/claude-code@2.1.355
+        run: bun install --global @anthropic-ai/claude-code@2.1.355
       - name: Format
         run: bun fmt --check
       - name: Lint
