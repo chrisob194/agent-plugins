@@ -24,7 +24,7 @@ const GLYPH: Record<(typeof SURFACES)[number], string> = { terminal: '\ue0a0', d
 // The indicator's whole text on a surface, e.g. onBranch('terminal', 'main [⇣3]').
 const onBranch = (surface: (typeof SURFACES)[number], rest: string) => `on ${GLYPH[surface]} ${rest}`
 // A toolbar button's label where a pointer can reveal its tooltip.
-const TOOL_ICON = /^ [\uf021\uf015\uf019\uf067↻⌂⇣+] $/
+const TOOL_ICON = /^ [\uf021\uf015\uf019\uf067\uf1da↻⌂⇣+↶] $/
 const exactly = (text: string) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)
 
 // A row chip's text: padded on the terminal, bare on Desktop where its Box paints the color.
@@ -2587,6 +2587,103 @@ test('New issue and the other exclusive operations refuse each other by name', a
       '/issues:new-issue is running: /implement #40 not run.',
     ])
     expect(world.draft).toBe(NEW_ISSUE)
+    await ui.unmount()
+  }
+})
+
+// The Retro button (#38).
+
+const RETRO = 'mattpocock-skills:retro'
+const retroWorld = (tracker?: Tracker) => {
+  const world = newWorld(tracker)
+  world.commands = [...SKILLS, RETRO]
+  return world
+}
+const openRetro = async ($: Parameters<TestBody>[0], surface: (typeof SURFACES)[number]) => {
+  const ui = await $.ui.mount({ ...PANE, surface })
+  await ui.press({ key: 'toolbar:retro' })
+  return ui
+}
+
+test('Retro is the last toolbar button, with its tooltip, only when its skill is installed', async ($, on) => {
+  const world = retroWorld()
+  await setup($, on, world)
+  const icon = { terminal: ' \uf1da ', desktop: ' ↶ ' }
+  for (const surface of SURFACES) {
+    world.commands = [...SKILLS, RETRO]
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect((await toolbarOf(ui)).at(-1)).toEqual(['toolbar:retro', icon[surface]])
+    const tooltips = (await ui.findAll({ type: 'Box' })).filter(one => one.props.position === 'absolute')
+    expect(tooltips.at(-1)?.text.trim()).toBe('Retro')
+    await ui.unmount()
+    // other skills of the same plugin are not enough
+    world.commands = [...SKILLS]
+    const without = await $.ui.mount({ ...PANE, surface })
+    expect((await toolbarOf(without)).map(([key]) => key)).not.toContain('toolbar:retro')
+    await without.unmount()
+  }
+})
+
+for (const modelPicker of [true, false])
+  test(`Retro asks where to run, modelPicker ${modelPicker}: both modes, no picker; Cancel changes nothing`, async ($, on) => {
+    const world = retroWorld()
+    world.pluginConfigs = withOptions({ modelPicker, defaultModel: 'opus' })
+    const kit = await setup($, on, world)
+    for (const surface of SURFACES) {
+      await startOver($, kit, world, { branch: 'feat/x' })
+      const ui = await $.ui.mount({ ...PANE, surface })
+      const texts = async () => (await ui.findAll({ type: 'Text' })).map(one => one.text)
+      const before = await texts()
+      await ui.press({ key: 'toolbar:retro' })
+      const added = (await texts()).filter(text => !before.includes(text))
+      expect(added).toEqual(['Retro in this session', 'Retro in a fork on haiku', 'Cancel'])
+      expect(await picker(ui)).toBeUndefined()
+      await ui.press({ key: 'cancel:retro' })
+      expect(await texts()).toEqual(before)
+      expect([kit.runs, kit.toasts, world.gitCalls]).toEqual([[], [], []])
+      await ui.unmount()
+    }
+  })
+
+test('Retro in this session runs the skill alone: no Alignment, no /clear, no /model', async ($, on) => {
+  const world = retroWorld()
+  const kit = await setup($, on, world)
+  for (const surface of SURFACES) {
+    await startOver($, kit, world, { branch: 'feat/x', dirty: true })
+    const ui = await openRetro($, surface)
+    await ui.press({ key: 'run:retro' })
+    expect(kit.runs).toEqual([`/${RETRO}`])
+    expect([kit.toasts, world.gitCalls]).toEqual([[], []])
+    expect(await ui.find({ key: 'run:retro' })).toBeUndefined()
+    await ui.unmount()
+  }
+})
+
+for (const status of ['busy', 'waiting'] as const)
+  test(`Retro in this session is refused while the session is ${status}`, async ($, on) => {
+    const world = retroWorld()
+    const kit = await setup($, on, world)
+    world.status = status
+    for (const surface of SURFACES) {
+      await startOver($, kit, world, {})
+      const ui = await openRetro($, surface)
+      await ui.press({ key: 'run:retro' })
+      expect(kit.toasts).toEqual(['Claude is working: run /retro again when the turn ends.'])
+      expect(kit.runs).toEqual([])
+      await ui.unmount()
+    }
+  })
+
+test('a retro command that breaks in this session says so', async ($, on) => {
+  const world = retroWorld()
+  world.failing = RETRO
+  const kit = await setup($, on, world)
+  for (const surface of SURFACES) {
+    await startOver($, kit, world, {})
+    const ui = await openRetro($, surface)
+    await ui.press({ key: 'run:retro' })
+    expect(kit.toasts).toHaveLength(1)
+    expect(kit.toasts[0]).toMatch(/^\/retro failed: ./)
     await ui.unmount()
   }
 })

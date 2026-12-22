@@ -49,8 +49,8 @@ export type Roles = {
   readyForHuman: string
   wayfinderMap: string
 }
-// What a confirm row asks about: a card's issue by its number, or the toolbar's New issue.
-export type ConfirmTarget = number | 'new-issue'
+// What a confirm row asks about: a card's issue by its number, or a toolbar button's Action.
+export type ConfirmTarget = number | 'new-issue' | 'retro'
 // The model each Action's picker starts from, from the plugin's options: an alias, a full id, or session.
 export type Models = {
   // false: no picker, and Actions run on the session's model
@@ -89,6 +89,8 @@ export type Snapshot = {
   // as resolved at the last refresh
   roles: Roles
   models: Models
+  // the model a forked retro runs on: an alias or a full id
+  retroModel: string
   // null before the first refresh
   tracker: TrackerName | null
   // the repo's default branch, from the tracker; null until a refresh answers it

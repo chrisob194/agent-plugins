@@ -6,6 +6,8 @@ import type { Models } from '../types'
 export const SESSION = 'session'
 export const CHOICES = ['opus', 'sonnet', 'haiku', SESSION]
 export const DEFAULT_MODELS: Models = { isOffered: true, default: 'opus', triage: 'opus', implement: 'opus', wayfind: 'opus', newIssue: 'opus' }
+// Where a forked retro runs unless the options say otherwise: it only reads, so a cheap model does.
+export const DEFAULT_RETRO_MODEL = 'haiku'
 
 // shortcut: the outcome is read from the row's kind and markup, which the types leave open; replace when $.command.run answers it
 const ANSWER_MS = 5_000
