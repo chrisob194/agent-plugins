@@ -54,6 +54,8 @@ const WORDS: Record<
 }
 const BLUE = '#82aaff'
 const LIGHT_GREY = '#a0a0a0'
+const PICKER_BG = '#1f2430'
+const PICKER_HOVER_BG = '#46557a'
 // Canceled and skipped are greys, as nothing went wrong in them.
 const STATES: Record<PipelineState, { icon: string; color: string }> = {
   running: { icon: '◐', color: BLUE },
@@ -103,14 +105,6 @@ const rereadBranch = async ($: EngineInterface) => {
   const { defaultBranch } = await read($, snapshot)
   const state = defaultBranch === null ? null : await readBranch(runIn($), defaultBranch)
   await update($, branch, () => state)
-}
-
-// The confirm row names every step, so a branch switch never comes as a surprise.
-const confirmText = (shown: string, state: BranchState | null) => {
-  if (state === null) return `Clear this session and run ${shown}?`
-  if (state.branch !== state.defaultBranch)
-    return `Switch to ${state.defaultBranch}, pull, clear this session and run ${shown}?`
-  return `Pull ${state.defaultBranch}, clear this session and run ${shown}?`
 }
 
 // Opens a card's confirm row, or closes it with null; a pick never outlives its row.
@@ -866,10 +860,11 @@ export const register: Register = (on, options) => {
             )}
           </Box>
           {action && confirmingNumber === one.number && (
-            <Box flexDirection="column">
-              <Box flexWrap="wrap" columnGap={1}>
-                <Text wrap="wrap">{confirmText(slash(action, one.number), state)}</Text>
-                {isOffered && (
+            <Box flexWrap="wrap" justifyContent="flex-end" alignItems="flex-start" columnGap={1}>
+              {isOffered && (
+                // Select has no color props, so this Box paints it, its open menu too; hover needs the key.
+                <Box key={`picker:${one.number}`} backgroundColor={PICKER_BG} hover={{ backgroundColor: PICKER_HOVER_BG }}>
+                  <Text color={BLUE}>{'[ '}</Text>
                   <Select
                     key={`model:${one.number}`}
                     label="Model"
@@ -877,21 +872,15 @@ export const register: Register = (on, options) => {
                     options={[...new Set([...CHOICES, ...Object.values(preselected)])].map(value => ({ value }))}
                     onSelect={value => update($, pickedModel, () => value)}
                   />
-                )}
-                <Button key={`run:${one.number}`} variant="primary" onPress={() => runAction($, action, one.number, model)}>
-                  <Text>Clear and run</Text>
-                </Button>
-                <Button key={`cancel:${one.number}`} onPress={() => confirm($, null)}>
-                  <Text>Cancel</Text>
-                </Button>
-              </Box>
-              {isOffered && (
-                <Text dimColor wrap="wrap">
-                  {model === SESSION
-                    ? "Keeps the session's model and your default."
-                    : `${model} also becomes your default model for new sessions.`}
-                </Text>
+                  <Text color={BLUE}>{' ]'}</Text>
+                </Box>
               )}
+              <Button key={`run:${one.number}`} variant="primary" onPress={() => runAction($, action, one.number, model)}>
+                <Text>{`Clear and ${action.button.toLowerCase()}`}</Text>
+              </Button>
+              <Button key={`cancel:${one.number}`} onPress={() => confirm($, null)}>
+                <Text>Cancel</Text>
+              </Button>
             </Box>
           )}
           <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>

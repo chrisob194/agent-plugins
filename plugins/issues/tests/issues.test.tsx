@@ -790,7 +790,7 @@ test('custom triage labels drive the summary row and the action buttons', async 
     const buttons = (await pane.findAll({ type: 'Button' })).filter(one => String(one.key).startsWith('action:'))
     expect(buttons.map(one => one.key)).toEqual(['action:41', 'action:42', 'action:43'])
     await pane.press({ key: 'action:41' })
-    expect(await pane.find({ type: 'Text', text: 'Pull main, clear this session and run /implement #41?' })).toBeDefined()
+    expect(await pane.find({ type: 'Text', text: 'Clear and implement' })).toBeDefined()
     await pane.press({ key: 'cancel:41' })
     await pane.unmount()
   }
@@ -1070,24 +1070,24 @@ test('the action asks in the card; Cancel closes it and runs nothing', async ($,
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
     await ui.press({ key: 'action:35' })
-    expect(await ui.find({ type: 'Text', text: 'Pull main, clear this session and run /triage #35?' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Clear and triage' })).toBeDefined()
     await ui.press({ key: 'cancel:35' })
-    expect(await ui.find({ type: 'Text', text: /clear this session/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /^Clear and/ })).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: '▶ Triage' })).toBeDefined()
     await ui.unmount()
   }
   expect(runs).toEqual([])
 })
 
-test('Clear and run clears the session, then runs the skill on the issue', async ($, on) => {
+test('the run button clears the session, then runs the skill on the issue', async ($, on) => {
   const { runs, toasts } = await setup($, on, newWorld())
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.press({ key: 'action:40' })
-  expect(await ui.find({ type: 'Text', text: 'Pull main, clear this session and run /implement #40?' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Clear and implement' })).toBeDefined()
   await ui.press({ key: 'run:40' })
   expect(runs).toEqual(['/clear', '/model opus', '/mattpocock-skills:implement #40'])
   expect(toasts).toEqual([])
-  expect(await ui.find({ type: 'Text', text: /clear this session/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^Clear and/ })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -1332,19 +1332,6 @@ for (const [name, git, toast] of PULL_REFUSED)
       await ui.unmount()
     }
   })
-
-test('the confirm row names the switch and the pull when another branch is checked out', async ($, on) => {
-  const world = newWorld()
-  world.git.branch = 'feat/x'
-  await setup($, on, world)
-  for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    await ui.press({ key: 'action:40' })
-    expect(await ui.find({ type: 'Text', text: 'Switch to main, pull, clear this session and run /implement #40?' })).toBeDefined()
-    await ui.press({ key: 'cancel:40' })
-    await ui.unmount()
-  }
-})
 
 test('an Action on a clean tree switches to the default branch and fast-forwards it, then clears and runs', async ($, on) => {
   const world = newWorld()
@@ -1958,17 +1945,15 @@ for (const [name, options, number, value, choices] of PRESELECTED)
     }
   })
 
-test('the Action switches to the picked model after /clear and before the skill; the row says it becomes the default', async ($, on) => {
+test('the Action switches to the picked model after /clear and before the skill', async ($, on) => {
   const world = newWorld()
   const kit = await setup($, on, world)
   for (const surface of SURFACES) {
     await startOver($, kit, world, {})
     const ui = await $.ui.mount({ ...PANE, surface })
     await ui.press({ key: 'action:40' })
-    expect(await ui.find({ type: 'Text', text: 'opus also becomes your default model for new sessions.' })).toBeDefined()
     await ui.select({ key: 'model:40', value: 'sonnet' })
     expect((await picker(ui))?.props.value).toBe('sonnet')
-    expect(await ui.find({ type: 'Text', text: 'sonnet also becomes your default model for new sessions.' })).toBeDefined()
     await ui.press({ key: 'run:40' })
     expect(kit.runs).toEqual(['/clear', '/model sonnet', '/mattpocock-skills:implement #40'])
     expect(kit.toasts).toEqual([])
@@ -1998,7 +1983,6 @@ test('session runs no /model: the model and the saved default stay', async ($, o
     const ui = await $.ui.mount({ ...PANE, surface })
     await ui.press({ key: 'action:40' })
     await ui.select({ key: 'model:40', value: 'session' })
-    expect(await ui.find({ type: 'Text', text: "Keeps the session's model and your default." })).toBeDefined()
     await ui.press({ key: 'run:40' })
     expect(kit.runs).toEqual(['/clear', '/mattpocock-skills:implement #40'])
     expect([world.model, world.defaultModel]).toEqual(['fable', 'fable'])
@@ -2015,7 +1999,6 @@ test('modelPicker false removes the picker and runs no /model, whatever the othe
     const ui = await $.ui.mount({ ...PANE, surface })
     await ui.press({ key: 'action:40' })
     expect(await picker(ui)).toBeUndefined()
-    expect(await ui.find({ type: 'Text', text: /default/ })).toBeUndefined()
     await ui.press({ key: 'run:40' })
     expect(kit.runs).toEqual(['/clear', '/mattpocock-skills:implement #40'])
     await ui.unmount()
@@ -2090,3 +2073,33 @@ test('a /model that never answers runs no skill and says so after 5 s', async ($
     await ui.unmount()
   }
 })
+
+// The look of the confirm row (#33).
+
+const ROW_ACTIONS = [[35, 'Clear and triage'], [40, 'Clear and implement'], [50, 'Clear and wayfind']] as const
+for (const modelPicker of [true, false])
+  test(`the confirm row, modelPicker ${modelPicker}: right-aligned controls that name the Action, and no other text`, async ($, on) => {
+    const world = newWorld()
+    world.git.branch = 'feat/x'
+    world.issues = [...ISSUES, issue(50, 'Map the export rewrite', ['wayfinder:map'], DAY)]
+    world.pluginConfigs = withOptions({ modelPicker })
+    await setup($, on, world)
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...PANE, surface })
+      const texts = async () => (await ui.findAll({ type: 'Text' })).map(one => one.text)
+      for (const [number, label] of ROW_ACTIONS) {
+        const before = await texts()
+        await ui.press({ key: `action:${number}` })
+        const added = (await texts()).filter(text => !before.includes(text))
+        expect(added).toEqual([...(modelPicker ? ['[ ', ' ]'] : []), label, 'Cancel'])
+        const boxes = await ui.findAll({ type: 'Box' })
+        const rows = boxes.filter(one => one.props.justifyContent === 'flex-end')
+        expect(rows.map(one => one.props.flexWrap)).toEqual(['wrap'])
+        const pickers = boxes.filter(one => one.key === `picker:${number}`)
+        // shortcut: the hover color is not asserted, FoundElement leaves `hover` out; add it when the kit exposes it
+        expect(pickers.map(one => one.props.backgroundColor)).toEqual(modelPicker ? ['#1f2430'] : [])
+        await ui.press({ key: `cancel:${number}` })
+      }
+      await ui.unmount()
+    }
+  })
