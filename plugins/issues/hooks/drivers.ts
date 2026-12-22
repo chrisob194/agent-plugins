@@ -1,7 +1,7 @@
 import type { PluginOptions } from 'claude-code'
 
 import type { Issue, Label, MergeRequest, MergeRequestPages, ModelKey, Models, Pipeline, PipelineState, Roles, TrackerName } from '../types'
-import { DEFAULT_MODELS } from './model'
+import { DEFAULT_MODELS, DEFAULT_RETRO_MODEL, SESSION } from './model'
 
 // A failure whose message is what the pane and the summary row show.
 export class Problem extends Error {}
@@ -347,7 +347,7 @@ const github: Driver = {
 
 const DRIVERS: Record<TrackerName, Driver> = { github, gitlab }
 
-export type Config = { tracker: 'auto' | TrackerName; roles: Roles; models: Models }
+export type Config = { tracker: 'auto' | TrackerName; roles: Roles; models: Models; retroModel: string }
 
 export const DEFAULT_ROLES: Roles = {
   needsTriage: 'needs-triage',
@@ -397,7 +397,14 @@ export const resolveConfig = (sources: unknown[], loaded: PluginOptions): Config
   models.default = text('defaultModel', DEFAULT_MODELS.default)
   for (const key of Object.keys(MODEL_OPTIONS) as (keyof typeof MODEL_OPTIONS)[])
     models[key] = text(MODEL_OPTIONS[key], models.default)
-  return { tracker: tracker in DRIVERS ? (tracker as TrackerName) : 'auto', roles, models }
+  const retroModel = text('retroModel', DEFAULT_RETRO_MODEL)
+  return {
+    tracker: tracker in DRIVERS ? (tracker as TrackerName) : 'auto',
+    roles,
+    models,
+    // a fork has no session model to keep: session counts as unset
+    retroModel: retroModel === SESSION ? DEFAULT_RETRO_MODEL : retroModel,
+  }
 }
 
 // The host of a remote URL, scp-like (git@host:path) or with a scheme.

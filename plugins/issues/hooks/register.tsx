@@ -20,7 +20,8 @@ import { DEFAULT_ROLES, PAGE_SIZE, resolveConfig, resolveDriver, wordOf } from '
 import type { Config, Driver, Run } from './drivers'
 import { align, changesBranch, describe, pull, readBranch, switchToDefault } from './git'
 import type { Tone } from './git'
-import { CHOICES, DEFAULT_MODELS, SESSION, hearRow, switchModel } from './model'
+import { CHOICES, DEFAULT_MODELS, DEFAULT_RETRO_MODEL, SESSION, hearRow, switchModel } from './model'
+import { FORK_MS, RETRO_COMMAND, SKILLS, findSkillsDir, forkArgv, readForkEnd, sessionIdOf } from './retro'
 import { drawToolbar, followFocus, runExclusively } from './toolbar'
 import type { ToolbarButton } from './toolbar'
 
@@ -48,9 +49,10 @@ const actionsOf = (roles: Roles) => [
 ] as const
 type CardAction = ReturnType<typeof actionsOf>[number]
 // Matt Pocock's skills, which this plugin's new-issue leans on.
-const SKILLS_PREFIX = 'mattpocock-skills:'
+const SKILLS_PREFIX = `${SKILLS}:`
 const NEW_ISSUE = 'new-issue'
 const NEW_ISSUE_COMMAND = '/issues:new-issue'
+const RETRO = 'retro'
 const slash = (action: CardAction, number: number) => `/${action.command.split(':')[1]} #${number}`
 // Each tracker's own words (GitHub's Actions stays in the UI: Action names the skill buttons); GitLab's before the first refresh.
 const WORDS: Record<
@@ -92,11 +94,12 @@ const EMPTY: Snapshot = {
   pipelinesError: null,
   roles: DEFAULT_ROLES,
   models: DEFAULT_MODELS,
+  retroModel: DEFAULT_RETRO_MODEL,
   tracker: null,
   defaultBranch: null,
 }
 const snapshot = atom({ plugin: 'issues', key: 'snapshot' } as const, EMPTY, {
-  shape: 'snapshot-7',
+  shape: 'snapshot-8',
 })
 const filter = atom({ plugin: 'issues', key: 'filter' } as const, null)
 const nextCheckAt = atom({ plugin: 'issues', key: 'nextCheckAt' } as const, 0)
@@ -123,17 +126,36 @@ const confirm = async ($: EngineInterface, target: ConfirmTarget | null) => {
 
 const isIdle = async ($: EngineInterface) => (await $.session.info()).state?.status === 'idle'
 
-// shown names it in the toasts; launch is its last step, once the session is cleared and on the model.
-const runAction = async ($: EngineInterface, shown: string, model: string, launch: () => Promise<unknown>) => {
+// Closes the confirm row and answers whether Claude is idle, with a toast when not; shown names the refused work.
+const closeAndCheckIdle = async ($: EngineInterface, shown: string) => {
   await confirm($, null)
   // $.command.run would queue until idle (a turn, or a prompt waiting mid-turn): refuse instead.
-  if (!(await isIdle($))) {
-    await $.ui.toast(`Claude is working: run ${shown} again when the turn ends.`)
-    return
-  }
-  // one Action starts at a time: two would align, clear and switch the model over each other
-  await runExclusively($, { key: shown, name: shown }, () => startAction($, shown, model, launch))
+  const idle = await isIdle($)
+  if (!idle) await $.ui.toast(`Claude is working: run ${shown} again when the turn ends.`)
+  return idle
 }
+
+const runWhenIdle = async ($: EngineInterface, shown: string, work: () => Promise<void>) => {
+  if (!(await closeAndCheckIdle($, shown))) return
+  // one Action starts at a time: two would align, clear and switch the model over each other
+  await runExclusively($, { key: shown, name: shown }, work)
+}
+
+// launch is its last step, once the session is cleared and on the model.
+const runAction = ($: EngineInterface, shown: string, model: string, launch: () => Promise<unknown>) =>
+  runWhenIdle($, shown, () => startAction($, shown, model, launch))
+
+const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err))
+
+// Only the skill: a retro reads the conversation the other Actions clear.
+const retroHere = ($: EngineInterface) =>
+  runWhenIdle($, '/retro', async () => {
+    try {
+      await $.command.run({ command: RETRO_COMMAND })
+    } catch (err) {
+      await $.ui.toast(`/retro failed: ${messageOf(err)}`)
+    }
+  })
 
 const startAction = async ($: EngineInterface, shown: string, model: string, launch: () => Promise<unknown>) => {
   const { defaultBranch } = await read($, snapshot)
@@ -155,7 +177,61 @@ const startAction = async ($: EngineInterface, shown: string, model: string, lau
     }
     await launch()
   } catch (err) {
-    await $.ui.toast(`${shown} failed: ${err instanceof Error ? err.message : String(err)}`)
+    await $.ui.toast(`${shown} failed: ${messageOf(err)}`)
+  }
+}
+
+// Reads the model before the row names it: the snapshot has none until a session's first refresh.
+const askRetro = async ($: EngineInterface) => {
+  const { retroModel } = await readConfig($)
+  await update($, snapshot, prev => ({ ...prev, retroModel }))
+  await confirm($, RETRO)
+}
+
+// Outlives a /clear, which keeps the module: one forked retro at a time.
+let isForkRunning = false
+// Longer than the default: the link is what the person waited for.
+const FORK_TOAST = { timeoutMs: 20_000 }
+
+// The retro in a copy of the session: this one gets no message and keeps its model.
+const retroInFork = async ($: EngineInterface) => {
+  if (!(await closeAndCheckIdle($, '/retro'))) return
+  const { transcriptPath } = await $.session.info()
+  const sessionId = sessionIdOf(transcriptPath)
+  // a session with no message yet has the path, not the file
+  if (sessionId === undefined || !(await $.fs.exists(transcriptPath))) {
+    await $.ui.toast('This session has no transcript on this machine: nothing to fork.')
+    return
+  }
+  if (isForkRunning) {
+    await $.ui.toast('A forked retro is already running: wait for its toast.')
+    return
+  }
+  isForkRunning = true
+  const { retroModel: model } = await read($, snapshot)
+  await $.ui.toast(`Retro started in a fork on ${model}: a toast will say how it ends.`)
+  // not awaited: the press ends here, and the session stays usable
+  void finishFork($, sessionId, model)
+}
+
+const finishFork = async ($: EngineInterface, sessionId: string, model: string) => {
+  try {
+    const run = runIn($)
+    const { cli } = await driverOf($)
+    const skillsDir = await findSkillsDir(run, await $.session.cwd())
+    const end = readForkEnd(await $.process.run(forkArgv({ sessionId, model, cli, skillsDir }), { timeoutMs: FORK_MS, stdin: '' }))
+    if ('reason' in end) {
+      await $.ui.toast(`Retro published no issue: ${end.reason}`, FORK_TOAST)
+      return
+    }
+    await $.ui.toast(`Retro published ${end.issue}`, FORK_TOAST)
+    void refresh($, 'after a retro')
+  } catch (err) {
+    await $.ui.toast(`Retro failed: ${messageOf(err)}`, FORK_TOAST)
+    // it may have published before it broke
+    void refresh($, 'after a retro')
+  } finally {
+    isForkRunning = false
   }
 }
 
@@ -207,9 +283,12 @@ const readConfig = async ($: EngineInterface): Promise<Config> => {
   return resolveConfig(sources, loaded)
 }
 
+// The last refresh's driver, or the one it would use before any.
+const driverOf = async ($: EngineInterface) => current ?? (await resolveDriver((await readConfig($)).tracker, runIn($)))
+
 const fetchOnce = async ($: EngineInterface, trigger: string) => {
   const at = await $.clock.now()
-  const { tracker, roles, models } = await readConfig($)
+  const { tracker, roles, models, retroModel } = await readConfig($)
   const run = runIn($)
   const driver = await resolveDriver(tracker, run)
   current = driver
@@ -243,6 +322,7 @@ const fetchOnce = async ($: EngineInterface, trigger: string) => {
         error: null,
         roles,
         models,
+        retroModel,
         tracker: driver.name,
         defaultBranch,
       }
@@ -254,7 +334,7 @@ const fetchOnce = async ($: EngineInterface, trigger: string) => {
     }
   } catch (err) {
     // The last good lists stay as the baseline for "new", but the pane shows the error.
-    await update($, snapshot, prev => ({ ...prev, at, trigger, error: wordOf(err, driver.cli), roles, models }))
+    await update($, snapshot, prev => ({ ...prev, at, trigger, error: wordOf(err, driver.cli), roles, models, retroModel }))
   }
   // a failed fetch keeps the last known default branch
   await rereadBranch($)
@@ -272,7 +352,7 @@ const loadPage = async ($: EngineInterface, filter: MergeRequestPages['filter'],
       : { ...prev, isLoading: true, error: null },
   )
   const run = runIn($)
-  const driver = current ?? (await resolveDriver((await readConfig($)).tracker, run))
+  const driver = await driverOf($)
   let done: (prev: MergeRequestPages) => MergeRequestPages
   try {
     const got = await driver.fetchPage(run, filter, page)
@@ -391,7 +471,7 @@ const refresh = async ($: EngineInterface, trigger: string) => {
 }
 
 // The toolbar, in its order: a new button is one more entry here.
-const toolbarOf = ($: EngineInterface, hasSkills: boolean): readonly ToolbarButton[] => [
+const toolbarOf = ($: EngineInterface, hasSkills: boolean, hasRetro: boolean): readonly ToolbarButton[] => [
   {
     key: 'refresh',
     icon: { terminal: '\uf021', other: '↻' },
@@ -427,6 +507,14 @@ const toolbarOf = ($: EngineInterface, hasSkills: boolean): readonly ToolbarButt
     // only opens the confirm row: the Action behind it takes the lock
     isExclusive: false,
     run: () => confirm($, NEW_ISSUE),
+  },
+  {
+    key: RETRO,
+    icon: { terminal: '\uf1da', other: '↶' },
+    tooltip: () => 'Retro',
+    isShown: () => hasRetro,
+    isExclusive: false,
+    run: () => askRetro($),
   },
 ]
 
@@ -486,7 +574,7 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const ran = await next(e)
     if (ran.deny !== undefined) return ran
-    const driver = current ?? (await resolveDriver((await readConfig($)).tracker, runIn($)))
+    const driver = await driverOf($)
     const hit = driver.recognize(e.command)
     if (hit !== undefined) {
       await update($, detected, seen => [...seen, { id: e.tool_use_id, cli: hit.cli }].slice(-50))
@@ -602,6 +690,7 @@ export const register: Register = (on, options) => {
     const state = await read($, branch)
     const commands = new Set((await $.command.list()).map(one => one.name))
     const hasSkills = [...commands].some(name => name.startsWith(SKILLS_PREFIX))
+    const hasRetro = commands.has(RETRO_COMMAND)
     const isTerminal = e.surface === 'terminal'
     // A rule that never wraps: a line wider than any pane, clipped by its one-row box.
     const rule = (
@@ -646,39 +735,52 @@ export const register: Register = (on, options) => {
       )
     }
 
-    const toolbar = await drawToolbar($, { Box, Button, Text }, toolbarOf($, hasSkills), state, {
+    const toolbar = await drawToolbar($, { Box, Button, Text }, toolbarOf($, hasSkills, hasRetro), state, {
       surface: e.surface,
       isFocused: e.props.isFocused,
     })
-    // One row for every Action, so a card's and the toolbar's ask in the same words.
+    const askRow = (target: ConfirmTarget, controls: RenderChildren) => (
+      <Box flexWrap="wrap" justifyContent="flex-end" alignItems="flex-start" columnGap={1}>
+        {controls}
+        <Button key={`cancel:${target}`} onPress={() => confirm($, null)}>
+          <Text>Cancel</Text>
+        </Button>
+      </Box>
+    )
+    // One row for every Action that clears, so a card's and the toolbar's ask in the same words.
     const confirmRow = (target: ConfirmTarget, button: string, modelKey: ModelKey, run: (model: string) => Promise<void>) => {
       const { isOffered, ...preselected } = snap.models
       const model = isOffered ? (picked ?? preselected[modelKey]) : SESSION
-      return (
-        <Box flexWrap="wrap" justifyContent="flex-end" alignItems="flex-start" columnGap={1}>
-          {isOffered && (
-            // Select has no color props, so this Box paints it, its open menu too; hover needs the key.
-            <Box key={`picker:${target}`} backgroundColor={PICKER_BG} hover={{ backgroundColor: PICKER_HOVER_BG }}>
-              <Text color={BLUE}>{'[ '}</Text>
-              <Select
-                key={`model:${target}`}
-                label="Model"
-                value={model}
-                options={[...new Set([...CHOICES, ...Object.values(preselected)])].map(value => ({ value }))}
-                onSelect={value => update($, pickedModel, () => value)}
-              />
-              <Text color={BLUE}>{' ]'}</Text>
-            </Box>
-          )}
-          <Button key={`run:${target}`} variant="primary" onPress={() => run(model)}>
-            <Text>{`Clear and ${button.toLowerCase()}`}</Text>
-          </Button>
-          <Button key={`cancel:${target}`} onPress={() => confirm($, null)}>
-            <Text>Cancel</Text>
-          </Button>
-        </Box>
-      )
+      return askRow(target, [
+        isOffered && (
+          // Select has no color props, so this Box paints it, its open menu too; hover needs the key.
+          <Box key={`picker:${target}`} backgroundColor={PICKER_BG} hover={{ backgroundColor: PICKER_HOVER_BG }}>
+            <Text color={BLUE}>{'[ '}</Text>
+            <Select
+              key={`model:${target}`}
+              label="Model"
+              value={model}
+              options={[...new Set([...CHOICES, ...Object.values(preselected)])].map(value => ({ value }))}
+              onSelect={value => update($, pickedModel, () => value)}
+            />
+            <Text color={BLUE}>{' ]'}</Text>
+          </Box>
+        ),
+        <Button key={`run:${target}`} variant="primary" onPress={() => run(model)}>
+          <Text>{`Clear and ${button.toLowerCase()}`}</Text>
+        </Button>,
+      ])
     }
+    // Retro clears nothing and has no picker: its model matters to the fork alone, which names it.
+    const retroRow = () =>
+      askRow(RETRO, [
+        <Button key={`run:${RETRO}`} variant="primary" onPress={() => retroHere($)}>
+          <Text>Retro in this session</Text>
+        </Button>,
+        <Button key={`fork:${RETRO}`} onPress={() => retroInFork($)}>
+          <Text>{`Retro in a fork on ${snap.retroModel}`}</Text>
+        </Button>,
+      ])
     const header = (
       <Box flexDirection="column">
         <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>
@@ -694,6 +796,7 @@ export const register: Register = (on, options) => {
           confirmRow(NEW_ISSUE, 'New issue', 'newIssue', model =>
             runAction($, NEW_ISSUE_COMMAND, model, () => prepareNewIssue($)),
           )}
+        {hasRetro && confirmingTarget === RETRO && retroRow()}
       </Box>
     )
     const footer = (
