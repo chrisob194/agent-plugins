@@ -1,7 +1,7 @@
 {
   "name": "issues",
-  "version": "0.10.0",
-  "description": "A pane beside the chat with the repo's open issues (GitHub or GitLab) and their colored labels, plus tabs of its merge requests (pull requests on GitHub) and its latest pipelines (Actions on GitHub) with their state, refreshed after the agent's gh or glab issue, merge request and CI commands and git push, with the branch state, a toolbar (refresh, switch to the default branch, fast-forward pull, new issue) and the default branch aligned before every action, and a skill that turns an idea into an agent-ready issue.",
+  "version": "0.11.0",
+  "description": "A pane beside the chat with the repo's open issues (GitHub or GitLab) and their colored labels, plus tabs of its merge requests (pull requests on GitHub) and its latest pipelines (Actions on GitHub) with their state, refreshed after the agent's gh or glab issue, merge request and CI commands and git push, with the branch state, a toolbar (refresh, switch to the default branch, fast-forward pull, new issue, retro) and the default branch aligned before every action that clears the session, and a skill that turns an idea into an agent-ready issue.",
   "types": "./types/index.d.ts",
   "userConfig": {
     "refreshMinutes": {
@@ -44,7 +44,7 @@
     "modelPicker": {
       "type": "boolean",
       "title": "Model picker",
-      "description": "Offer a model in the confirm row of every action and switch the session to it with /model, which also makes it your default for new sessions. Off: actions run on the session's model.",
+      "description": "Offer a model in the confirm row of every action that clears the session and switch the session to it with /model, which also makes it your default for new sessions. Off: actions run on the session's model.",
       "default": true
     },
     "defaultModel": {
@@ -72,6 +72,12 @@
       "type": "string",
       "title": "New issue model",
       "description": "Preselected for New issue instead of the default model. Empty: the default model."
+    },
+    "retroModel": {
+      "type": "string",
+      "title": "Forked retro model",
+      "description": "The model a retro in a fork runs on: an alias or a full model id. The model picker and the default model have no effect on it. Empty or session: haiku.",
+      "default": "haiku"
     }
   }
 }

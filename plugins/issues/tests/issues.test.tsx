@@ -302,6 +302,15 @@ type World = {
   draft: string
   // why no fill lands, when set
   fillRefusal?: PromptFillResult['refusal']
+  // the session's transcript file; empty when it keeps none
+  transcriptPath: SessionInfo['transcriptPath']
+  // what `claude plugin list --json` answers
+  plugins: unknown
+  // the claude -p runs, and how the next one ends
+  forks: { argv: string[]; timeoutMs?: number }[]
+  forkEnds: { said: string; exitCode?: number; isError?: boolean } | { stderr: string } | { deny: string }
+  // resolves a held claude -p, when set
+  forkHold?: Promise<void>
 }
 
 const ok = (body: unknown) => ({
@@ -430,7 +439,7 @@ const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
   on('session.info', () => {
     // a throwing hook is skipped, so $.session.info rejects
     if (world.isInfoBroken) throw new Error('no info')
-    return { value: { state: { status: world.status } } as SessionInfo }
+    return { value: { state: { status: world.status }, transcriptPath: world.transcriptPath } as SessionInfo }
   })
   // the engine's merge leaves out the pluginConfigs of the project's files: only a read of one source has them
   on('settings.read', (_, e) => ({
@@ -460,6 +469,16 @@ const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
     if (cli === 'git') {
       if (noun === 'fetch') await world.git.hold
       return git(world, argv.slice(1))
+    }
+    if (cli === 'claude') {
+      if (argv.slice(1).join(' ') === 'plugin list --json') return ok(world.plugins)
+      world.forks.push({ argv, timeoutMs: e.init?.timeoutMs })
+      const ends = world.forkEnds
+      await world.forkHold
+      if ('deny' in ends) return ends
+      if ('stderr' in ends) return failed(ends.stderr)
+      const { said, exitCode = 0, isError = false } = ends
+      return { value: { ...ok({ type: 'result', is_error: isError, result: said }).value, exitCode } }
     }
     expect(['gh', 'glab']).toContain(cli)
     world.calls.push(argv)
@@ -526,6 +545,13 @@ const newWorld = (tracker: Tracker = 'gitlab'): World => ({
   model: 'fable',
   defaultModel: 'fable',
   draft: '',
+  transcriptPath: '/home/me/.claude/projects/-repo/5e55-10n.jsonl',
+  plugins: [
+    { id: 'mattpocock-skills@other', enabled: false, installPath: '/plugins/disabled' },
+    { id: 'mattpocock-skills@mattpocock', enabled: true, installPath: '/plugins/matt' },
+  ],
+  forks: [],
+  forkEnds: { said: 'NO ISSUE: nothing worth proposing' },
 })
 const withOptions = (options: Record<string, unknown>) => ({ 'issues@agent-plugins': { options } })
 
@@ -2684,6 +2710,172 @@ test('a retro command that breaks in this session says so', async ($, on) => {
     await ui.press({ key: 'run:retro' })
     expect(kit.toasts).toHaveLength(1)
     expect(kit.toasts[0]).toMatch(/^\/retro failed: ./)
+    await ui.unmount()
+  }
+})
+
+const PUBLISHED = {
+  github: 'https://github.com/team/my-project/issues/77',
+  gitlab: 'https://gitlab.example.com/team/my-project/-/issues/77',
+}
+const STARTED = 'Retro started in a fork on haiku: a toast will say how it ends.'
+// The values that follow a flag, up to the next one.
+const after = (argv: string[], flag: string) => {
+  const rest = argv.slice(argv.indexOf(flag) + 1)
+  const end = rest.findIndex(one => one.startsWith('--'))
+  return end < 0 ? rest : rest.slice(0, end)
+}
+
+for (const tracker of TRACKERS)
+  test(`${tracker}: Retro in a fork resumes a copy of the session and may only read and use the tracker's issue commands`, async ($, on) => {
+    const world = retroWorld(tracker)
+    const kit = await setup($, on, world)
+    for (const surface of SURFACES) {
+      await startOver($, kit, world, { branch: 'feat/x', dirty: true })
+      world.forks = []
+      const ui = await openRetro($, surface)
+      await ui.press({ key: 'fork:retro' })
+      await kit.clock.settle()
+      expect(world.forks).toHaveLength(1)
+      const { argv, timeoutMs } = world.forks[0]!
+      expect(argv.slice(0, 2)).toEqual(['claude', '-p'])
+      expect(argv[2]).toMatch(/^\/mattpocock-skills:retro /)
+      expect(after(argv, '--resume')).toEqual(['5e55-10n'])
+      for (const flag of ['--fork-session', '--no-session-persistence', '--restricted', '--strict-mcp-config']) expect(argv).toContain(flag)
+      expect(after(argv, '--model')).toEqual(['haiku'])
+      expect(after(argv, '--permission-mode')).toEqual(['dontAsk'])
+      expect(after(argv, '--permission-prompts')).toEqual(['none'])
+      expect(after(argv, '--output-format')).toEqual(['json'])
+      expect(after(argv, '--plugin-dir')).toEqual(['/plugins/matt'])
+      expect(after(argv, '--tools')).toEqual(['Bash,Read,Grep,Glob,Skill'])
+      const cli = CLI[tracker]
+      expect(after(argv, '--allowedTools')).toEqual([
+        `Bash(${cli} issue list *)`,
+        `Bash(${cli} issue view *)`,
+        `Bash(${cli} issue create *)`,
+        'Skill(mattpocock-skills:*)',
+      ])
+      expect(timeoutMs).toBe(600_000)
+      // the session itself is left as it was
+      expect([kit.runs, world.gitCalls.filter(args => args[0] !== 'rev-parse' && args[0] !== 'status' && args[0] !== 'rev-list')]).toEqual([[], []])
+      await ui.unmount()
+    }
+  })
+
+for (const [value, model] of [['sonnet', 'sonnet'], ['claude-haiku-9', 'claude-haiku-9'], ['', 'haiku'], ['session', 'haiku']] as const)
+  test(`retroModel '${value}' forks on ${model}, named in the row, and stays out of the other pickers`, async ($, on) => {
+    const world = retroWorld()
+    world.pluginConfigs = withOptions({ retroModel: value, defaultModel: 'opus' })
+    const kit = await setup($, on, world)
+    for (const surface of SURFACES) {
+      world.forks = []
+      const ui = await $.ui.mount({ ...PANE, surface })
+      await ui.press({ key: 'action:40' })
+      expect(valuesOf(await picker(ui))).toEqual(CHOICES)
+      await ui.press({ key: 'toolbar:retro' })
+      expect(await ui.find({ type: 'Text', text: exactly(`Retro in a fork on ${model}`) })).toBeDefined()
+      await ui.press({ key: 'fork:retro' })
+      await kit.clock.settle()
+      expect(after(world.forks[0]!.argv, '--model')).toEqual([model])
+      await ui.unmount()
+    }
+  })
+
+for (const tracker of TRACKERS)
+  test(`${tracker}: a forked retro that publishes toasts the link and refreshes the pane`, async ($, on) => {
+    const world = retroWorld(tracker)
+    world.forkEnds = { said: `Published.\n\n**ISSUE: ${PUBLISHED[tracker]}**` }
+    const kit = await setup($, on, world)
+    for (const surface of SURFACES) {
+      await startOver($, kit, world, {})
+      const before = world.issueCalls
+      const ui = await openRetro($, surface)
+      await ui.press({ key: 'fork:retro' })
+      await kit.clock.settle()
+      expect(kit.toasts).toEqual([STARTED, `Retro published ${PUBLISHED[tracker]}`])
+      expect(world.issueCalls).toBe(before + 1)
+      expect(await ui.find({ type: 'Text', text: /after a retro$/ })).toBeDefined()
+      await ui.unmount()
+    }
+  })
+
+const RETRO_ENDS: readonly (readonly [string, Partial<World>, string | RegExp])[] = [
+  ['finds nothing', { forkEnds: { said: '**NO ISSUE:** è già tutto nella #12.' } }, 'Retro published no issue: è già tutto nella #12.'],
+  ['says neither', { forkEnds: { said: 'All done!' } }, 'Retro failed: it ended with neither an issue link nor a reason.'],
+  ['names a link that is no issue', { forkEnds: { said: 'ISSUE: https://github.com/team/my-project' } }, 'Retro failed: it ended with neither an issue link nor a reason.'],
+  ['cannot resume', { forkEnds: { stderr: 'No conversation found with session ID: 5e55-10n\n' } }, 'Retro failed: No conversation found with session ID: 5e55-10n'],
+  ['reports an error', { forkEnds: { said: 'Prompt is too long', exitCode: 1, isError: true } }, 'Retro failed: Prompt is too long'],
+  ['times out', { forkEnds: { deny: 'claude timed out after 600000 ms' } }, /^Retro failed: ./],
+  ['finds no skills folder', { plugins: [] }, "Retro failed: the folder of Matt Pocock's skills was not found."],
+]
+for (const [name, ends, toast] of RETRO_ENDS)
+  test(`a forked retro that ${name} says so, without a refresh, and another can start`, async ($, on) => {
+    const world = Object.assign(retroWorld(), ends)
+    const kit = await setup($, on, world)
+    for (const surface of SURFACES) {
+      await startOver($, kit, world, {})
+      const before = world.issueCalls
+      const ui = await openRetro($, surface)
+      for (let run = 0; run < 2; run++) {
+        kit.toasts.length = 0
+        if (run > 0) await ui.press({ key: 'toolbar:retro' })
+        await ui.press({ key: 'fork:retro' })
+        await kit.clock.settle()
+        expect(kit.toasts).toHaveLength(2)
+        expect(kit.toasts[0]).toBe(STARTED)
+        expect(kit.toasts[1]).toMatch(typeof toast === 'string' ? exactly(toast) : toast)
+      }
+      expect(world.issueCalls).toBe(before)
+      await ui.unmount()
+    }
+  })
+
+const FORK_REFUSED: readonly (readonly [string, Partial<World>, string])[] = [
+  ['Claude busy', { status: 'busy' }, 'Claude is working: run /retro again when the turn ends.'],
+  ['Claude waiting', { status: 'waiting' }, 'Claude is working: run /retro again when the turn ends.'],
+  ['no transcript', { transcriptPath: '' }, 'This session has no transcript on this machine: nothing to fork.'],
+]
+for (const [name, state, toast] of FORK_REFUSED)
+  test(`Retro in a fork with ${name} is refused with a toast`, async ($, on) => {
+    const world = Object.assign(retroWorld(), state)
+    const kit = await setup($, on, world)
+    for (const surface of SURFACES) {
+      await startOver($, kit, world, {})
+      const ui = await openRetro($, surface)
+      await ui.press({ key: 'fork:retro' })
+      await kit.clock.settle()
+      expect([kit.toasts, world.forks]).toEqual([[toast], []])
+      expect(await ui.find({ key: 'fork:retro' })).toBeUndefined()
+      await ui.unmount()
+    }
+  })
+
+// shortcut: the kit cannot mint the /clear's session.load { id }, so the swap runs via session.start; revisit when it can
+test('while a forked retro runs another is refused, the session stays usable, and a session swap loses nothing', async ($, on) => {
+  const world = retroWorld()
+  world.forkEnds = { said: `ISSUE: ${PUBLISHED.gitlab}` }
+  const kit = await setup($, on, world)
+  for (const surface of SURFACES) {
+    await startOver($, kit, world, {})
+    world.forks = []
+    let release = () => {}
+    world.forkHold = new Promise(resolve => (release = resolve))
+    const ui = await openRetro($, surface)
+    await ui.press({ key: 'fork:retro' })
+    await kit.clock.settle()
+    await ui.press({ key: 'toolbar:retro' })
+    await ui.press({ key: 'fork:retro' })
+    await kit.clock.settle()
+    expect(kit.toasts).toEqual([STARTED, 'A forked retro is already running: wait for its toast.'])
+    expect(world.forks).toHaveLength(1)
+    await ui.press({ key: 'toolbar:retro' })
+    await ui.press({ key: 'run:retro' })
+    expect(kit.runs).toEqual([`/${RETRO}`])
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await kit.clock.settle()
+    release()
+    await kit.clock.settle()
+    expect(kit.toasts.at(-1)).toBe(`Retro published ${PUBLISHED.gitlab}`)
     await ui.unmount()
   }
 })

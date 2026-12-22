@@ -21,6 +21,7 @@ import type { Config, Driver, Run } from './drivers'
 import { align, changesBranch, describe, pull, readBranch, switchToDefault } from './git'
 import type { Tone } from './git'
 import { CHOICES, DEFAULT_MODELS, DEFAULT_RETRO_MODEL, SESSION, hearRow, switchModel } from './model'
+import { FORK_MS, RETRO_COMMAND, findSkillsDir, forkArgv, readForkEnd, sessionIdOf } from './retro'
 import { drawToolbar, followFocus, runExclusively } from './toolbar'
 import type { ToolbarButton } from './toolbar'
 
@@ -52,7 +53,6 @@ const SKILLS_PREFIX = 'mattpocock-skills:'
 const NEW_ISSUE = 'new-issue'
 const NEW_ISSUE_COMMAND = '/issues:new-issue'
 const RETRO = 'retro'
-const RETRO_COMMAND = `${SKILLS_PREFIX}retro`
 const slash = (action: CardAction, number: number) => `/${action.command.split(':')[1]} #${number}`
 // Each tracker's own words (GitHub's Actions stays in the UI: Action names the skill buttons); GitLab's before the first refresh.
 const WORDS: Record<
@@ -126,14 +126,17 @@ const confirm = async ($: EngineInterface, target: ConfirmTarget | null) => {
 
 const isIdle = async ($: EngineInterface) => (await $.session.info()).state?.status === 'idle'
 
-// Closes the confirm row, then does the work unless Claude or another operation is at it; shown names it in the toasts.
-const runWhenIdle = async ($: EngineInterface, shown: string, work: () => Promise<void>) => {
+// Closes the confirm row and answers whether Claude is idle, with a toast when not; shown names the refused work.
+const closeWhenIdle = async ($: EngineInterface, shown: string) => {
   await confirm($, null)
   // $.command.run would queue until idle (a turn, or a prompt waiting mid-turn): refuse instead.
-  if (!(await isIdle($))) {
-    await $.ui.toast(`Claude is working: run ${shown} again when the turn ends.`)
-    return
-  }
+  const idle = await isIdle($)
+  if (!idle) await $.ui.toast(`Claude is working: run ${shown} again when the turn ends.`)
+  return idle
+}
+
+const runWhenIdle = async ($: EngineInterface, shown: string, work: () => Promise<void>) => {
+  if (!(await closeWhenIdle($, shown))) return
   // one Action starts at a time: two would align, clear and switch the model over each other
   await runExclusively($, { key: shown, name: shown }, work)
 }
@@ -175,6 +178,49 @@ const startAction = async ($: EngineInterface, shown: string, model: string, lau
     await launch()
   } catch (err) {
     await $.ui.toast(`${shown} failed: ${messageOf(err)}`)
+  }
+}
+
+// Outlives a /clear, which keeps the module: one forked retro at a time.
+let isForkRunning = false
+// Longer than the default: the link is what the person waited for.
+const FORK_TOAST = { timeoutMs: 20_000 }
+
+// The retro in a copy of the session: this one gets no message and keeps its model.
+const retroInFork = async ($: EngineInterface) => {
+  if (!(await closeWhenIdle($, '/retro'))) return
+  const sessionId = sessionIdOf((await $.session.info()).transcriptPath)
+  if (sessionId === undefined) {
+    await $.ui.toast('This session has no transcript on this machine: nothing to fork.')
+    return
+  }
+  if (isForkRunning) {
+    await $.ui.toast('A forked retro is already running: wait for its toast.')
+    return
+  }
+  isForkRunning = true
+  const { retroModel: model } = await read($, snapshot)
+  await $.ui.toast(`Retro started in a fork on ${model}: a toast will say how it ends.`)
+  // not awaited: the press ends here, and the session stays usable
+  void finishFork($, sessionId, model)
+}
+
+const finishFork = async ($: EngineInterface, sessionId: string, model: string) => {
+  try {
+    const run = runIn($)
+    const { cli } = await driverOf($)
+    const skillsDir = await findSkillsDir(run)
+    const end = readForkEnd(await $.process.run(forkArgv({ sessionId, model, cli, skillsDir }), { timeoutMs: FORK_MS, stdin: '' }))
+    if ('reason' in end) {
+      await $.ui.toast(`Retro published no issue: ${end.reason}`, FORK_TOAST)
+      return
+    }
+    await $.ui.toast(`Retro published ${end.issue}`, FORK_TOAST)
+    void refresh($, 'after a retro')
+  } catch (err) {
+    await $.ui.toast(`Retro failed: ${messageOf(err)}`, FORK_TOAST)
+  } finally {
+    isForkRunning = false
   }
 }
 
@@ -225,6 +271,9 @@ const readConfig = async ($: EngineInterface): Promise<Config> => {
   }
   return resolveConfig(sources, loaded)
 }
+
+// The last refresh's driver, or the one it would use before any.
+const driverOf = async ($: EngineInterface) => current ?? (await resolveDriver((await readConfig($)).tracker, runIn($)))
 
 const fetchOnce = async ($: EngineInterface, trigger: string) => {
   const at = await $.clock.now()
@@ -292,7 +341,7 @@ const loadPage = async ($: EngineInterface, filter: MergeRequestPages['filter'],
       : { ...prev, isLoading: true, error: null },
   )
   const run = runIn($)
-  const driver = current ?? (await resolveDriver((await readConfig($)).tracker, run))
+  const driver = await driverOf($)
   let done: (prev: MergeRequestPages) => MergeRequestPages
   try {
     const got = await driver.fetchPage(run, filter, page)
@@ -514,7 +563,7 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const ran = await next(e)
     if (ran.deny !== undefined) return ran
-    const driver = current ?? (await resolveDriver((await readConfig($)).tracker, runIn($)))
+    const driver = await driverOf($)
     const hit = driver.recognize(e.command)
     if (hit !== undefined) {
       await update($, detected, seen => [...seen, { id: e.tool_use_id, cli: hit.cli }].slice(-50))
@@ -718,7 +767,7 @@ export const register: Register = (on, options) => {
         <Button key={`run:${RETRO}`} variant="primary" onPress={() => retroHere($)}>
           <Text>Retro in this session</Text>
         </Button>,
-        <Button key={`fork:${RETRO}`} onPress={() => {}}>
+        <Button key={`fork:${RETRO}`} onPress={() => retroInFork($)}>
           <Text>{`Retro in a fork on ${snap.retroModel}`}</Text>
         </Button>,
       ])

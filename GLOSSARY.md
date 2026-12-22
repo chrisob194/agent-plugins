@@ -21,11 +21,15 @@ One run of the **Tracker**'s CI on a commit, with a state such as running, passe
 _Avoid_: workflow run, build, job (a pipeline's step)
 
 **Action**:
-What the issues pane does after a confirm to put a skill to work: **Alignment**, clear the session, switch the model, start the skill. Triage, Implement and Wayfind sit on an issue's card and run one of Matt Pocock's skills on it. New issue belongs to no issue: a **Toolbar button** opens its confirm, and it leaves this plugin's own skill in the prompt box, for the user to complete and send.
+What the issues pane does after a confirm to put a skill to work. All but Retro take the same steps: **Alignment**, clear the session, switch the model, start the skill. Triage, Implement and Wayfind sit on an issue's card and run one of Matt Pocock's skills on it. New issue belongs to no issue: a **Toolbar button** opens its confirm, and it leaves this plugin's own skill in the prompt box, for the user to complete and send. Retro belongs to no issue either and looks back on the session, so it takes none of those steps: it runs Matt Pocock's retro in the session as it is, or in a **Forked retro**.
 _Avoid_: command, shortcut
 
+**Forked retro**:
+A Retro run in the background by a copy of the session, on a model of its own, which publishes its candidates as one issue. The session it copies gets no message from it.
+_Avoid_: background agent, subagent
+
 **Toolbar button**:
-An icon in the issues pane's header, belonging to no issue. It runs one operation on the whole pane or the local clone and leaves the session as it is (refresh, switch, pull), or opens the confirm of an **Action** that belongs to no issue (New issue).
+An icon in the issues pane's header, belonging to no issue. It runs one operation on the whole pane or the local clone and leaves the session as it is (refresh, switch, pull), or opens the confirm of an **Action** that belongs to no issue (New issue, Retro).
 _Avoid_: action, tool, command
 
 **Drift**:
@@ -33,5 +37,5 @@ How far the local default branch is ahead of, behind, or diverged from the same 
 _Avoid_: sync state, out of date
 
 **Alignment**:
-The step before every **Action** that switches to the default branch and fast-forwards it to the remote, or refuses when it cannot.
+The step before every **Action** that clears the session: it switches to the default branch and fast-forwards it to the remote, or refuses when it cannot. Retro has none.
 _Avoid_: sync, checkout
