@@ -2087,11 +2087,11 @@ for (const modelPicker of [true, false])
     for (const surface of SURFACES) {
       const ui = await $.ui.mount({ ...PANE, surface })
       const texts = async () => (await ui.findAll({ type: 'Text' })).map(one => one.text)
-      for (const [number, run] of ROW_ACTIONS) {
+      for (const [number, label] of ROW_ACTIONS) {
         const before = await texts()
         await ui.press({ key: `action:${number}` })
         const added = (await texts()).filter(text => !before.includes(text))
-        expect(added).toEqual([...(modelPicker ? ['[ ', ' ]'] : []), run, 'Cancel'])
+        expect(added).toEqual([...(modelPicker ? ['[ ', ' ]'] : []), label, 'Cancel'])
         const boxes = await ui.findAll({ type: 'Box' })
         const rows = boxes.filter(one => one.props.justifyContent === 'flex-end')
         expect(rows.map(one => one.props.flexWrap)).toEqual(['wrap'])

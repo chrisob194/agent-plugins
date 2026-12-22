@@ -54,8 +54,8 @@ const WORDS: Record<
 }
 const BLUE = '#82aaff'
 const LIGHT_GREY = '#a0a0a0'
-const PICKER = '#1f2430'
-const PICKER_HOVER = '#46557a'
+const PICKER_BG = '#1f2430'
+const PICKER_HOVER_BG = '#46557a'
 // Canceled and skipped are greys, as nothing went wrong in them.
 const STATES: Record<PipelineState, { icon: string; color: string }> = {
   running: { icon: '◐', color: BLUE },
@@ -863,7 +863,7 @@ export const register: Register = (on, options) => {
             <Box flexWrap="wrap" justifyContent="flex-end" alignItems="flex-start" columnGap={1}>
               {isOffered && (
                 // Select has no color props, so this Box paints it, its open menu too; hover needs the key.
-                <Box key={`picker:${one.number}`} backgroundColor={PICKER} hover={{ backgroundColor: PICKER_HOVER }}>
+                <Box key={`picker:${one.number}`} backgroundColor={PICKER_BG} hover={{ backgroundColor: PICKER_HOVER_BG }}>
                   <Text color={BLUE}>{'[ '}</Text>
                   <Select
                     key={`model:${one.number}`}
