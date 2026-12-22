@@ -16,9 +16,11 @@ import type {
 } from '../types'
 import { DEFAULT_ROLES, PAGE_SIZE, resolveConfig, resolveDriver, wordOf } from './drivers'
 import type { Config, Driver, Run } from './drivers'
-import { align, changesBranch, describe, pull, readBranch } from './git'
+import { align, changesBranch, describe, pull, readBranch, switchToDefault } from './git'
 import type { Tone } from './git'
 import { CHOICES, DEFAULT_MODELS, SESSION, hearRow, switchModel } from './model'
+import { drawToolbar, followFocus, runExclusively } from './toolbar'
+import type { ToolbarButton } from './toolbar'
 
 const PANE = 'issues'
 const AMBER = '#f0b35a'
@@ -113,27 +115,18 @@ const confirm = async ($: EngineInterface, number: number | null) => {
   await update($, confirming, () => number)
 }
 
-// One Action starts at a time: two would align, clear and switch the model over each other.
-let isStarting = false
+const isIdle = async ($: EngineInterface) => (await $.session.info()).state?.status === 'idle'
 
 const runAction = async ($: EngineInterface, action: Action, number: number, model: string) => {
   await confirm($, null)
   const shown = slash(action, number)
   // $.command.run would queue until idle (a turn, or a prompt waiting mid-turn): refuse instead.
-  if ((await $.session.info()).state?.status !== 'idle') {
+  if (!(await isIdle($))) {
     await $.ui.toast(`Claude is working: run ${shown} again when the turn ends.`)
     return
   }
-  if (isStarting) {
-    await $.ui.toast(`Another action is starting: ${shown} not run.`)
-    return
-  }
-  isStarting = true
-  try {
-    await startAction($, shown, action, number, model)
-  } finally {
-    isStarting = false
-  }
+  // one Action starts at a time: two would align, clear and switch the model over each other
+  await runExclusively($, shown, shown, () => startAction($, shown, action, number, model))
 }
 
 const startAction = async ($: EngineInterface, shown: string, action: Action, number: number, model: string) => {
@@ -160,20 +153,19 @@ const startAction = async ($: EngineInterface, shown: string, action: Action, nu
   }
 }
 
-// A second press while a Pull runs does nothing.
-let isPulling = false
-
-const pullDefault = async ($: EngineInterface) => {
+// Runs a git operation on the default branch, then redraws the indicator and shows the outcome.
+const operate = async ($: EngineInterface, operation: (run: Run, defaultBranch: string) => Promise<string>) => {
   const { defaultBranch } = await read($, snapshot)
-  if (defaultBranch === null || isPulling) return
-  isPulling = true
-  try {
-    const outcome = await pull(runIn($), defaultBranch)
-    await rereadBranch($)
-    await $.ui.toast(outcome)
-  } finally {
-    isPulling = false
-  }
+  if (defaultBranch === null) return
+  const outcome = await operation(runIn($), defaultBranch)
+  await rereadBranch($)
+  await $.ui.toast(outcome)
+}
+
+const switchBranch = async ($: EngineInterface) => {
+  // a switch would change the files under the agent's feet
+  if (!(await isIdle($))) await $.ui.toast('Claude is working: switch again when the turn ends.')
+  else await operate($, switchToDefault)
 }
 
 // The options the module loaded with, under those read again at each refresh.
@@ -352,6 +344,17 @@ const indicator = (Text: ElementTable['Text'], state: BranchState, surface: stri
 // At most one refresh runs; triggers that arrive meanwhile queue one more.
 let isRunning = false
 let queued: string | undefined
+// Set by the Refresh button: the refresh under way also reloads the merged or closed list, when on screen.
+let reloadsList = false
+
+const refreshOnce = async ($: EngineInterface, trigger: string) => {
+  await fetchOnce($, trigger)
+  if (!reloadsList) return
+  reloadsList = false
+  const { error } = await read($, snapshot)
+  const shown = await read($, mergeRequestFilter)
+  if (error === null && shown !== 'open' && (await read($, tab)) === 'mergeRequests') await loadPage($, shown, 1)
+}
 
 const refresh = async ($: EngineInterface, trigger: string) => {
   if (isRunning) {
@@ -360,16 +363,47 @@ const refresh = async ($: EngineInterface, trigger: string) => {
   }
   isRunning = true
   try {
-    await fetchOnce($, trigger)
+    await refreshOnce($, trigger)
     while (queued !== undefined) {
       const again = queued
       queued = undefined
-      await fetchOnce($, again)
+      await refreshOnce($, again)
     }
   } finally {
     isRunning = false
   }
 }
+
+// The toolbar, in its order: a new button is one more entry here.
+const toolbarOf = ($: EngineInterface): readonly ToolbarButton[] => [
+  {
+    key: 'refresh',
+    icon: { terminal: '\uf021', other: '↻' },
+    tooltip: () => 'Refresh',
+    isShown: () => true,
+    isExclusive: false,
+    run: async () => {
+      reloadsList = true
+      await refresh($, 'on request')
+    },
+  },
+  {
+    key: 'switch',
+    icon: { terminal: '\uf015', other: '⌂' },
+    tooltip: defaultBranch => `Switch to ${defaultBranch}`,
+    isShown: state => state !== null && state.branch !== state.defaultBranch,
+    isExclusive: true,
+    run: () => switchBranch($),
+  },
+  {
+    key: 'pull',
+    icon: { terminal: '\uf019', other: '⇣' },
+    tooltip: defaultBranch => `Pull ${defaultBranch}`,
+    isShown: state => state !== null,
+    isExclusive: true,
+    run: () => operate($, pull),
+  },
+]
 
 // The one periodic check: a session swap restarts it, so each /clear never adds one.
 let ticker: Timer | undefined
@@ -521,6 +555,13 @@ export const register: Register = (on, options) => {
     )
   })
 
+  // hover follows the pointer alone: this shows the toolbar's tooltip for the keyboard too
+  on('ui.focus', { requestId: PANE }, async ($, e, next) => {
+    const moved = await next(e)
+    if (moved.deny === undefined) await followFocus($, e.element)
+    return moved
+  })
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Link, Select, Text } = $.ui.resolve(e)
     const snap = await read($, snapshot)
@@ -579,6 +620,8 @@ export const register: Register = (on, options) => {
       )
     }
 
+    const place = { surface: e.surface, isFocused: e.props.isFocused }
+    const toolbar = await drawToolbar($, { Box, Button, Text }, toolbarOf($), state, place)
     const header = (
       <Box flexDirection="column">
         <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>
@@ -587,14 +630,8 @@ export const register: Register = (on, options) => {
             {snap.at === 0 ? 'loading…' : `refreshed ${ago(now - snap.at)} · ${snap.trigger}`}
           </Text>
         </Box>
-        {state && (
-          <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>
-            {indicator(Text, state, e.surface)}
-            <Button key="pull" onPress={() => pullDefault($)}>
-              <Text>{`Pull ${state.defaultBranch}`}</Text>
-            </Button>
-          </Box>
-        )}
+        {state && indicator(Text, state, e.surface)}
+        {toolbar}
       </Box>
     )
     const footer = (

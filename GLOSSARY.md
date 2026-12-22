@@ -24,6 +24,10 @@ _Avoid_: workflow run, build, job (a pipeline's step)
 A button on the issues pane that clears the session and starts one of Matt Pocock's skills.
 _Avoid_: command, shortcut
 
+**Toolbar button**:
+An icon in the issues pane's header that runs one operation on the whole pane or the local clone (refresh, switch, pull). Unlike an **Action**, it belongs to no issue, starts no skill and leaves the session as it is.
+_Avoid_: action, tool, command
+
 **Drift**:
 How far the local default branch is ahead of, behind, or diverged from the same branch on the remote.
 _Avoid_: sync state, out of date

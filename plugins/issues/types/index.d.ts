@@ -122,6 +122,8 @@ declare module 'claude-code' {
       mergeRequestFilter: MergeRequestFilter
       // null until merged or closed is opened
       pages: MergeRequestPages | null
+      // the toolbar button holding the keyboard focus, null when none does
+      focusedButton: string | null
     }
   }
 }

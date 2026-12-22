@@ -1,7 +1,7 @@
 {
   "name": "issues",
-  "version": "0.8.1",
-  "description": "A pane beside the chat with the repo's open issues (GitHub or GitLab) and their colored labels, plus tabs of its merge requests (pull requests on GitHub) and its latest pipelines (Actions on GitHub) with their state, refreshed after the agent's gh or glab issue, merge request and CI commands and git push, with the branch state, a fast-forward Pull and the default branch aligned before every action.",
+  "version": "0.9.0",
+  "description": "A pane beside the chat with the repo's open issues (GitHub or GitLab) and their colored labels, plus tabs of its merge requests (pull requests on GitHub) and its latest pipelines (Actions on GitHub) with their state, refreshed after the agent's gh or glab issue, merge request and CI commands and git push, with the branch state, a toolbar (refresh, switch to the default branch, fast-forward pull) and the default branch aligned before every action.",
   "types": "./types/index.d.ts",
   "userConfig": {
     "refreshMinutes": {
