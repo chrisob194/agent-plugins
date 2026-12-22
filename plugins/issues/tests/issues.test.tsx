@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import type { On, SessionInfo, SessionState } from 'claude-code'
+import type { On, SessionInfo, SessionState, SettingsSource } from 'claude-code'
 import type { TestBody } from 'claude-code/testing'
 
 import type { MergeRequestFilter } from '../types'
@@ -255,8 +255,10 @@ type World = {
   gitCalls: string[][]
   // git calls and commands run, in order: 'git fetch origin', '/clear'
   log: string[]
-  // the merged settings' pluginConfigs
+  // the pluginConfigs of .claude/settings.local.json
   pluginConfigs: Record<string, unknown>
+  // those of the other settings files
+  otherConfigs: Partial<Record<SettingsSource, Record<string, unknown>>>
   issues: Fixture[]
   // every state's, newest first
   mergeRequests: MrFixture[]
@@ -283,6 +285,11 @@ type World = {
   status: SessionState['status']
   // the command whose run rejects, when set
   failing?: string
+  // the session's model, and the saved default /model writes with it
+  model: string
+  defaultModel: string
+  // what /model prints when it refuses, when set; '' when it prints nothing at all
+  modelRefusal?: string
 }
 
 const ok = (body: unknown) => ({
@@ -377,15 +384,42 @@ const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
   on('command.list', () => ({
     value: world.commands.map(name => ({ name, description: '', source: 'plugin' as const })),
   }))
+  // /model as the engine runs it: it resolves empty either way, and only its output row tells: a user row when it took, a notice when not.
+  const runModel = async (model: string) => {
+    const refusal = world.modelRefusal
+    if (refusal === '') return
+    if (refusal === undefined) world.model = world.defaultModel = model
+    const said = refusal ?? `Set model to \`${model}\` and saved as your default for new sessions`
+    for (const text of [
+      `<command-name>/model</command-name>\n            <command-message>model</command-message>\n            <command-args>${model}</command-args>`,
+      `<local-command-stdout>${said}</local-command-stdout>`,
+    ])
+      await $.session.append({
+        message: {
+          ...(refusal === undefined ? { type: 'user' } : { type: 'system', name: 'local_command' }),
+          role: 'user',
+          content: [{ type: 'text', text }],
+        },
+        door: 'command',
+        origin: { kind: 'engine' },
+        uuid: `row-${++rows}`,
+      })
+  }
+  let rows = 0
   on('command.run', (_, e) => {
     // a throwing hook is skipped, the call goes unanswered, so $.command.run rejects
     if (e.command === world.failing) throw new Error(`${e.command} broke`)
     runs.push(`/${e.command} ${e.args}`.trim())
     world.log.push(`/${e.command} ${e.args}`.trim())
+    // not awaited: the row can land after the run resolves
+    if (e.command === 'model') void runModel(e.args)
     return { text: '' }
   })
   on('session.info', () => ({ value: { state: { status: world.status } } as SessionInfo }))
-  on('settings.read', () => ({ value: { pluginConfigs: world.pluginConfigs } }))
+  // the engine's merge leaves out the pluginConfigs of the project's files: only a read of one source has them
+  on('settings.read', (_, e) => ({
+    value: { pluginConfigs: e.source === 'local' ? world.pluginConfigs : world.otherConfigs[e.source ?? 'user'] },
+  }))
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
     return { value: undefined }
@@ -447,6 +481,7 @@ const newWorld = (tracker: Tracker = 'gitlab'): World => ({
   gitCalls: [],
   log: [],
   pluginConfigs: {},
+  otherConfigs: {},
   issues: [...ISSUES],
   mergeRequests: [...MERGE_REQUESTS],
   mergeRequestCalls: [],
@@ -456,6 +491,8 @@ const newWorld = (tracker: Tracker = 'gitlab'): World => ({
   calls: [],
   commands: [...SKILLS],
   status: 'idle',
+  model: 'fable',
+  defaultModel: 'fable',
 })
 const withOptions = (options: Record<string, unknown>) => ({ 'issues@agent-plugins': { options } })
 
@@ -564,6 +601,27 @@ test('an option removed from the settings mid-session falls back to its default,
   await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
   await clock.settle()
   expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh', 'gh', 'gh'])
+})
+
+test('settings.local.json wins over settings.json, which wins over the user settings, option by option', async ($, on) => {
+  const world = newWorld('github')
+  world.otherConfigs = {
+    user: withOptions({ tracker: 'gitlab', implementModel: 'haiku', triageModel: 'haiku', wayfindModel: 'haiku' }),
+    project: withOptions({ tracker: 'github', implementModel: 'sonnet', triageModel: 'sonnet' }),
+  }
+  world.pluginConfigs = withOptions({ implementModel: 'session' })
+  world.issues = [...ISSUES, issue(50, 'Map the export rewrite', ['wayfinder:map'], DAY)]
+  await setup($, on, world)
+  expect(world.calls[0]?.[0]).toBe('gh')
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    for (const [number, model] of [[40, 'session'], [35, 'sonnet'], [50, 'haiku']] as const) {
+      await ui.press({ key: `action:${number}` })
+      expect((await picker(ui))?.props.value).toBe(model)
+      await ui.press({ key: `cancel:${number}` })
+    }
+    await ui.unmount()
+  }
 })
 
 test('a --plugin-dir key (issues@inline) is read too', async ($, on) => {
@@ -1027,7 +1085,7 @@ test('Clear and run clears the session, then runs the skill on the issue', async
   await ui.press({ key: 'action:40' })
   expect(await ui.find({ type: 'Text', text: 'Pull main, clear this session and run /implement #40?' })).toBeDefined()
   await ui.press({ key: 'run:40' })
-  expect(runs).toEqual(['/clear', '/mattpocock-skills:implement #40'])
+  expect(runs).toEqual(['/clear', '/model opus', '/mattpocock-skills:implement #40'])
   expect(toasts).toEqual([])
   expect(await ui.find({ type: 'Text', text: /clear this session/ })).toBeUndefined()
   await ui.unmount()
@@ -1053,7 +1111,7 @@ test('a failing command shows its error as a toast', async ($, on) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.press({ key: 'action:40' })
   await ui.press({ key: 'run:40' })
-  expect(runs).toEqual(['/clear'])
+  expect(runs).toEqual(['/clear', '/model opus'])
   expect(toasts).toHaveLength(1)
   expect(toasts[0]).toMatch(/^\/implement #40 failed: ./)
   await ui.unmount()
@@ -1297,7 +1355,7 @@ test('an Action on a clean tree switches to the default branch and fast-forwards
     await ui.press({ key: 'action:40' })
     await ui.press({ key: 'run:40' })
     expect(kit.toasts).toEqual([])
-    expect(kit.runs).toEqual(['/clear', '/mattpocock-skills:implement #40'])
+    expect(kit.runs).toEqual(['/clear', '/model opus', '/mattpocock-skills:implement #40'])
     const at = (entry: string) => world.log.indexOf(entry)
     expect(at('git fetch origin')).toBeGreaterThanOrEqual(0)
     expect(at('git fetch origin')).toBeLessThan(at('git switch main'))
@@ -1319,7 +1377,7 @@ test('an Action with untracked files only still runs', async ($, on) => {
     await ui.press({ key: 'action:40' })
     await ui.press({ key: 'run:40' })
     expect(kit.toasts).toEqual([])
-    expect(kit.runs).toEqual(['/clear', '/mattpocock-skills:implement #40'])
+    expect(kit.runs).toEqual(['/clear', '/model opus', '/mattpocock-skills:implement #40'])
     await ui.unmount()
   }
 })
@@ -1858,3 +1916,150 @@ for (const tracker of TRACKERS)
       await ui.unmount()
     }
   })
+
+// The model picker of the confirm row (#31).
+
+const CHOICES = ['opus', 'sonnet', 'haiku', 'session']
+const picker = async (ui: { findAll: (query: { type: 'Select' }) => Promise<{ key?: string; props: Record<string, unknown> }[]> }) =>
+  (await ui.findAll({ type: 'Select' })).at(0)
+const valuesOf = (select: { props: Record<string, unknown> } | undefined) =>
+  (select?.props.options as { value: string }[] | undefined)?.map(one => one.value)
+
+const PRESELECTED: readonly (readonly [string, Record<string, unknown>, number, string, string[]])[] = [
+  ['opus with no option set', {}, 40, 'opus', CHOICES],
+  ['defaultModel', { defaultModel: 'haiku', triageModel: 'sonnet' }, 40, 'haiku', CHOICES],
+  ['triageModel for Triage', { defaultModel: 'haiku', triageModel: 'sonnet' }, 35, 'sonnet', CHOICES],
+  ['implementModel for Implement', { implementModel: 'session' }, 40, 'session', CHOICES],
+  ['wayfindModel for Wayfind', { wayfindModel: 'sonnet' }, 50, 'sonnet', CHOICES],
+  ['a full model id, listed too', { implementModel: 'claude-opus-5-6' }, 40, 'claude-opus-5-6', [...CHOICES, 'claude-opus-5-6']],
+]
+for (const [name, options, number, value, choices] of PRESELECTED)
+  test(`the picker preselects ${name}`, async ($, on) => {
+    const world = newWorld()
+    world.issues = [...ISSUES, issue(50, 'Map the export rewrite', ['wayfinder:map'], DAY)]
+    world.pluginConfigs = withOptions(options)
+    await setup($, on, world)
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...PANE, surface })
+      expect(await picker(ui)).toBeUndefined()
+      await ui.press({ key: `action:${number}` })
+      const select = await picker(ui)
+      expect(select?.props.value).toBe(value)
+      expect(valuesOf(select)).toEqual(choices)
+      await ui.press({ key: `cancel:${number}` })
+      await ui.unmount()
+    }
+  })
+
+test('the Action switches to the picked model after /clear and before the skill; the row says it becomes the default', async ($, on) => {
+  const world = newWorld()
+  const kit = await setup($, on, world)
+  for (const surface of SURFACES) {
+    await startOver($, kit, world, {})
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'action:40' })
+    expect(await ui.find({ type: 'Text', text: 'opus also becomes your default model for new sessions.' })).toBeDefined()
+    await ui.select({ key: 'model:40', value: 'sonnet' })
+    expect((await picker(ui))?.props.value).toBe('sonnet')
+    expect(await ui.find({ type: 'Text', text: 'sonnet also becomes your default model for new sessions.' })).toBeDefined()
+    await ui.press({ key: 'run:40' })
+    expect(kit.runs).toEqual(['/clear', '/model sonnet', '/mattpocock-skills:implement #40'])
+    expect(kit.toasts).toEqual([])
+    expect(world.model).toBe('sonnet')
+    await ui.unmount()
+  }
+})
+
+test('a pick is dropped with its confirm row: the next one starts from the preselected model', async ($, on) => {
+  await setup($, on, newWorld())
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'action:40' })
+    await ui.select({ key: 'model:40', value: 'haiku' })
+    await ui.press({ key: 'action:35' })
+    expect((await picker(ui))?.props.value).toBe('opus')
+    await ui.press({ key: 'cancel:35' })
+    await ui.unmount()
+  }
+})
+
+test('session runs no /model: the model and the saved default stay', async ($, on) => {
+  const world = newWorld()
+  const kit = await setup($, on, world)
+  for (const surface of SURFACES) {
+    await startOver($, kit, world, {})
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'action:40' })
+    await ui.select({ key: 'model:40', value: 'session' })
+    expect(await ui.find({ type: 'Text', text: "Keeps the session's model and your default." })).toBeDefined()
+    await ui.press({ key: 'run:40' })
+    expect(kit.runs).toEqual(['/clear', '/mattpocock-skills:implement #40'])
+    expect([world.model, world.defaultModel]).toEqual(['fable', 'fable'])
+    await ui.unmount()
+  }
+})
+
+test('modelPicker false removes the picker and runs no /model, whatever the other options say', async ($, on) => {
+  const world = newWorld()
+  world.pluginConfigs = withOptions({ modelPicker: false, implementModel: 'sonnet' })
+  const kit = await setup($, on, world)
+  for (const surface of SURFACES) {
+    await startOver($, kit, world, {})
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'action:40' })
+    expect(await picker(ui)).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /default/ })).toBeUndefined()
+    await ui.press({ key: 'run:40' })
+    expect(kit.runs).toEqual(['/clear', '/mattpocock-skills:implement #40'])
+    await ui.unmount()
+  }
+})
+
+test('a refused switch runs no skill, and the toast gives the reason /model printed', async ($, on) => {
+  const world = newWorld()
+  world.modelRefusal = "Model 'opus' is not available. Your organization restricts model selection."
+  const kit = await setup($, on, world)
+  for (const surface of SURFACES) {
+    await startOver($, kit, world, {})
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'action:40' })
+    await ui.press({ key: 'run:40' })
+    expect(kit.runs).toEqual(['/clear', '/model opus'])
+    expect(kit.toasts).toEqual([`/implement #40 not run: /model opus failed: ${world.modelRefusal}`])
+    await ui.unmount()
+  }
+})
+
+test('a /model that cannot run at all runs no skill and says so', async ($, on) => {
+  const world = newWorld()
+  world.failing = 'model'
+  const kit = await setup($, on, world)
+  for (const surface of SURFACES) {
+    await startOver($, kit, world, {})
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'action:40' })
+    await ui.press({ key: 'run:40' })
+    expect(kit.runs).toEqual(['/clear'])
+    expect(kit.toasts).toHaveLength(1)
+    expect(kit.toasts[0]).toMatch(/^\/implement #40 not run: \/model opus failed: ./)
+    await ui.unmount()
+  }
+})
+
+test('a /model that never answers runs no skill and says so after 5 s', async ($, on) => {
+  const world = newWorld()
+  world.modelRefusal = ''
+  const kit = await setup($, on, world)
+  for (const surface of SURFACES) {
+    await startOver($, kit, world, {})
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'action:40' })
+    const pressed = ui.press({ key: 'run:40' })
+    await kit.clock.settle()
+    await kit.clock.advance(5_000)
+    await pressed
+    expect(kit.runs).toEqual(['/clear', '/model opus'])
+    expect(kit.toasts).toEqual(['/implement #40 not run: /model opus failed: it gave no answer.'])
+    await ui.unmount()
+  }
+})

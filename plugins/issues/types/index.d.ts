@@ -49,6 +49,14 @@ export type Roles = {
   readyForHuman: string
   wayfinderMap: string
 }
+// The model each Action's picker starts from, from the plugin's options: an alias, a full id, or session.
+export type Models = {
+  // false: no picker, and Actions run on the session's model
+  isOffered: boolean
+  triage: string
+  implement: string
+  wayfind: string
+}
 export type Snapshot = {
   project: string
   // null until the first successful refresh
@@ -73,6 +81,7 @@ export type Snapshot = {
   pipelinesError: string | null
   // as resolved at the last refresh
   roles: Roles
+  models: Models
   // null before the first refresh
   tracker: TrackerName | null
   // the repo's default branch, from the tracker; null until a refresh answers it
@@ -103,6 +112,8 @@ declare module 'claude-code' {
       detected: { id: string; cli: string }[]
       // number of the card asking to confirm its action, null when none asks
       confirming: number | null
+      // the model picked in that card, null until one is
+      picked: string | null
       // null outside a git repo, without a remote, or before the default branch is known
       branch: BranchState | null
       tab: Tab

@@ -1,6 +1,6 @@
 {
   "name": "issues",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "A pane beside the chat with the repo's open issues (GitHub or GitLab) and their colored labels, plus tabs of its merge requests (pull requests on GitHub) and its latest pipelines (Actions on GitHub) with their state, refreshed after the agent's gh or glab issue, merge request and CI commands and git push, with the branch state, a fast-forward Pull and the default branch aligned before every action.",
   "types": "./types/index.d.ts",
   "userConfig": {
@@ -40,6 +40,33 @@
       "title": "Wayfinder map label",
       "description": "The label of a wayfinder map issue: gives a card the Wayfind button.",
       "default": "wayfinder:map"
+    },
+    "modelPicker": {
+      "type": "boolean",
+      "title": "Model picker",
+      "description": "Offer a model in the confirm row of every action and switch the session to it with /model, which also makes it your default for new sessions. Off: actions run on the session's model.",
+      "default": true
+    },
+    "defaultModel": {
+      "type": "string",
+      "title": "Default model",
+      "description": "The model preselected in the picker: opus, sonnet, haiku, a full model id, or session to keep the session's model.",
+      "default": "opus"
+    },
+    "triageModel": {
+      "type": "string",
+      "title": "Triage model",
+      "description": "Preselected for Triage instead of the default model. Empty: the default model."
+    },
+    "implementModel": {
+      "type": "string",
+      "title": "Implement model",
+      "description": "Preselected for Implement instead of the default model. Empty: the default model."
+    },
+    "wayfindModel": {
+      "type": "string",
+      "title": "Wayfind model",
+      "description": "Preselected for Wayfind instead of the default model. Empty: the default model."
     }
   }
 }

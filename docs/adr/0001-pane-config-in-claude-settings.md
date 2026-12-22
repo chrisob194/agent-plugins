@@ -4,4 +4,6 @@ The issues pane needs two things Matt Pocock's skills also need: which tracker a
 
 ## Consequences
 
+The mod merges the settings files itself, in that order: Claude Code's own merge leaves out the plugin options of `.claude/settings.json` and `.claude/settings.local.json` (seen in 2.1.355), while a read of each file has them.
+
 A repo that renames its triage labels writes them twice: in `docs/agents/triage-labels.md` for the skills, and in the plugin's options for the pane. With canonical labels, which is almost every repo, neither file needs touching.
