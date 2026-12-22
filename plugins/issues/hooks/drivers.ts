@@ -369,6 +369,7 @@ const MODEL_OPTIONS: Record<Exclude<keyof Models, 'isOffered' | 'default'>, stri
   triage: 'triageModel',
   implement: 'implementModel',
   wayfind: 'wayfindModel',
+  newIssue: 'newIssueModel',
 }
 
 // This plugin's entry in one source's pluginConfigs: installed as issues@<marketplace>, issues@inline by --plugin-dir.

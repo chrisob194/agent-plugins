@@ -21,8 +21,10 @@ A mod that shows the open issues, merge requests and latest pipelines of the cur
   - **Refresh** (always shown) refetches the three tabs and rereads the branch state; with the merged or closed list on screen, it also reloads that list from its first page. Pressed during a refresh, it queues one more.
   - **Switch to `<default>`** (shown on another branch) runs `git switch`, without fetching or pulling. With tracked changes, with the default branch checked out in another worktree, or while Claude is working or waiting on you, nothing changes and a toast says why.
   - **Pull `<default>`** fetches, then fast-forwards the default branch only: `git merge --ff-only` when it is checked out, `git fetch <remote> <default>:<default>` otherwise. When it has diverged, or is checked out in another worktree, nothing changes and a toast says why.
+  - **New issue** (shown when Matt Pocock's skills are installed) opens a confirm row under the toolbar, with the same model picker as a card's. On confirm it aligns the repo, runs `/clear`, switches the model and writes `/issues:new-issue ` in the prompt box, before any draft already there. Nothing is sent: add the idea and press Enter. It is refused like any other Action.
   - Switch, Pull and the start of an Action never overlap: while one runs, another is refused with a toast that names it.
-- **Alignment** runs before every Action: `git fetch`, then a refusal on tracked changes (never a stash), then `git switch` to the default branch and `git merge --ff-only`. When the default branch has diverged, is checked out in another worktree, or the switch fails (an untracked file in the way), a toast says why and neither `/clear` nor the skill runs. The previous branch is left as it was.
+- **Alignment** runs before every Action, New issue included: `git fetch`, then a refusal on tracked changes (never a stash), then `git switch` to the default branch and `git merge --ff-only`. When the default branch has diverged, is checked out in another worktree, or the switch fails (an untracked file in the way), a toast says why and neither `/clear` nor the skill runs. The previous branch is left as it was.
+- **`/issues:new-issue <idea>`** is a skill that turns an idea into one issue `/implement` can pick up without a `/triage` pass. Only you can start it, typed or through the New issue button. It explores the repo, stops when an open issue, the code or `.out-of-scope/` already answers the idea, and asks you only the decisions that change what gets built and that nothing in the repo settles; it lists the others in the issue as assumptions. It publishes without a draft to approve. When the idea is still foggy, or is more than one session's work, it publishes nothing and names the skill to type next: `/mattpocock-skills:wayfinder`, or `/mattpocock-skills:to-spec` and then `/mattpocock-skills:to-tickets`. It follows the repo's `docs/agents/` files, written by `/setup-matt-pocock-skills`, for the tracker, the labels and the language.
 - It also refreshes when you submit a prompt and the data is older than a minute, and on a timer (option `refreshMinutes`, default 10).
 - All data comes from your existing `gh` or `glab` login, run in the session's working directory: the mod reads, stores and sends no token. The repo is the one the CLI finds from the git remote. On GitHub, pull requests are kept out of the issues and listed in their own tab.
 
@@ -45,6 +47,7 @@ Your own `!gh …` / `!glab …` commands are not seen by the mod; their changes
 | `triageModel` | unset | Preselected for Triage instead of `defaultModel`. |
 | `implementModel` | unset | Preselected for Implement instead of `defaultModel`. |
 | `wayfindModel` | unset | Preselected for Wayfind instead of `defaultModel`. |
+| `newIssueModel` | unset | Preselected for New issue instead of `defaultModel`. |
 
 `/config` saves them in your user settings (`~/.claude/settings.json`). The mod reads them from each of Claude's settings files at every refresh, so `.claude/settings.local.json` overrides `.claude/settings.json`, which overrides `~/.claude/settings.json`, and a change shows up at the next refresh without a restart. To set one for a single project, write it by hand in that project's `.claude/settings.local.json`:
 
@@ -58,7 +61,7 @@ Your own `!gh …` / `!glab …` commands are not seen by the mod; their changes
 }
 ```
 
-The mod does not read `docs/agents/issue-tracker.md` or `docs/agents/triage-labels.md`: a repo that renames its triage labels sets them here too.
+The pane does not read `docs/agents/issue-tracker.md` or `docs/agents/triage-labels.md`, only the `new-issue` skill does: a repo that renames its triage labels sets them here too.
 
 ## Install
 

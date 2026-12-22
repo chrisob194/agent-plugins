@@ -1,7 +1,7 @@
 {
   "name": "issues",
-  "version": "0.9.0",
-  "description": "A pane beside the chat with the repo's open issues (GitHub or GitLab) and their colored labels, plus tabs of its merge requests (pull requests on GitHub) and its latest pipelines (Actions on GitHub) with their state, refreshed after the agent's gh or glab issue, merge request and CI commands and git push, with the branch state, a toolbar (refresh, switch to the default branch, fast-forward pull) and the default branch aligned before every action.",
+  "version": "0.10.0",
+  "description": "A pane beside the chat with the repo's open issues (GitHub or GitLab) and their colored labels, plus tabs of its merge requests (pull requests on GitHub) and its latest pipelines (Actions on GitHub) with their state, refreshed after the agent's gh or glab issue, merge request and CI commands and git push, with the branch state, a toolbar (refresh, switch to the default branch, fast-forward pull, new issue) and the default branch aligned before every action, and a skill that turns an idea into an agent-ready issue.",
   "types": "./types/index.d.ts",
   "userConfig": {
     "refreshMinutes": {
@@ -67,6 +67,11 @@
       "type": "string",
       "title": "Wayfind model",
       "description": "Preselected for Wayfind instead of the default model. Empty: the default model."
+    },
+    "newIssueModel": {
+      "type": "string",
+      "title": "New issue model",
+      "description": "Preselected for New issue instead of the default model. Empty: the default model."
     }
   }
 }

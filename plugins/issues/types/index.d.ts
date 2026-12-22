@@ -49,6 +49,8 @@ export type Roles = {
   readyForHuman: string
   wayfinderMap: string
 }
+// What a confirm row asks about: a card's issue by its number, or the toolbar's New issue.
+export type ConfirmTarget = number | 'new-issue'
 // The model each Action's picker starts from, from the plugin's options: an alias, a full id, or session.
 export type Models = {
   // false: no picker, and Actions run on the session's model
@@ -58,6 +60,7 @@ export type Models = {
   triage: string
   implement: string
   wayfind: string
+  newIssue: string
 }
 export type Snapshot = {
   project: string
@@ -112,9 +115,9 @@ declare module 'claude-code' {
       nextCheckAt: number
       // tool_use_ids of the Bash calls whose tracker command triggered a refresh, with that CLI
       detected: { id: string; cli: string }[]
-      // number of the card asking to confirm its action, null when none asks
-      confirming: number | null
-      // the model picked in that card, null until one is
+      // whose confirm row is open, null when none is
+      confirming: ConfirmTarget | null
+      // the model picked in that row, null until one is
       pickedModel: string | null
       // null outside a git repo, without a remote, or before the default branch is known
       branch: BranchState | null

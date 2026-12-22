@@ -3,11 +3,13 @@ import type { ElementTable, EngineInterface, PluginOptions, Register, RenderChil
 
 import type {
   BranchState,
+  ConfirmTarget,
   Issue,
   Label,
   MergeRequest,
   MergeRequestFilter,
   MergeRequestPages,
+  Models,
   Pipeline,
   PipelineState,
   Roles,
@@ -45,6 +47,12 @@ const actionsOf = (roles: Roles) => [
   { label: roles.wayfinderMap, button: 'Wayfind', command: 'mattpocock-skills:wayfinder', modelKey: 'wayfind' },
 ] as const
 type Action = ReturnType<typeof actionsOf>[number]
+// The Actions' own entries in the models option.
+type ModelKey = Exclude<keyof Models, 'isOffered' | 'default'>
+// Matt Pocock's skills, which this plugin's new-issue leans on.
+const SKILLS_PREFIX = 'mattpocock-skills:'
+const NEW_ISSUE = 'new-issue'
+const NEW_ISSUE_COMMAND = '/issues:new-issue'
 const slash = (action: Action, number: number) => `/${action.command.split(':')[1]} #${number}`
 // Each tracker's own words (GitHub's Actions stays in the UI: Action names the skill buttons); GitLab's before the first refresh.
 const WORDS: Record<
@@ -90,7 +98,7 @@ const EMPTY: Snapshot = {
   defaultBranch: null,
 }
 const snapshot = atom({ plugin: 'issues', key: 'snapshot' } as const, EMPTY, {
-  shape: 'snapshot-6',
+  shape: 'snapshot-7',
 })
 const filter = atom({ plugin: 'issues', key: 'filter' } as const, null)
 const nextCheckAt = atom({ plugin: 'issues', key: 'nextCheckAt' } as const, 0)
@@ -109,27 +117,27 @@ const rereadBranch = async ($: EngineInterface) => {
   await update($, branch, () => state)
 }
 
-// Opens a card's confirm row, or closes it with null; a pick never outlives its row.
-const confirm = async ($: EngineInterface, number: number | null) => {
+// Opens the one confirm row, or closes it with null; a pick never outlives its row.
+const confirm = async ($: EngineInterface, target: ConfirmTarget | null) => {
   await update($, pickedModel, () => null)
-  await update($, confirming, () => number)
+  await update($, confirming, () => target)
 }
 
 const isIdle = async ($: EngineInterface) => (await $.session.info()).state?.status === 'idle'
 
-const runAction = async ($: EngineInterface, action: Action, number: number, model: string) => {
+// shown names it in the toasts; launch is its last step, once the session is cleared and on the model.
+const runAction = async ($: EngineInterface, shown: string, model: string, launch: () => Promise<unknown>) => {
   await confirm($, null)
-  const shown = slash(action, number)
   // $.command.run would queue until idle (a turn, or a prompt waiting mid-turn): refuse instead.
   if (!(await isIdle($))) {
     await $.ui.toast(`Claude is working: run ${shown} again when the turn ends.`)
     return
   }
   // one Action starts at a time: two would align, clear and switch the model over each other
-  await runExclusively($, { key: shown, name: shown }, () => startAction($, shown, action, number, model))
+  await runExclusively($, { key: shown, name: shown }, () => startAction($, shown, model, launch))
 }
 
-const startAction = async ($: EngineInterface, shown: string, action: Action, number: number, model: string) => {
+const startAction = async ($: EngineInterface, shown: string, model: string, launch: () => Promise<unknown>) => {
   const { defaultBranch } = await read($, snapshot)
   const refusal =
     defaultBranch === null
@@ -147,10 +155,19 @@ const startAction = async ($: EngineInterface, shown: string, action: Action, nu
       await $.ui.toast(`${shown} not run: /model ${model} failed: ${failure}`)
       return
     }
-    await $.command.run({ command: action.command, args: `#${number}` })
+    await launch()
   } catch (err) {
     await $.ui.toast(`${shown} failed: ${err instanceof Error ? err.message : String(err)}`)
   }
+}
+
+// The New issue Action's last step: writes the command before the draft and leaves the Enter to the person.
+const prepareNewIssue = async ($: EngineInterface) => {
+  // read this late, so what was typed while the Action started is kept; /clear leaves the draft in the box
+  const { text } = await $.prompt.read()
+  const idea = text.startsWith(NEW_ISSUE_COMMAND) ? text.slice(NEW_ISSUE_COMMAND.length).trimStart() : text
+  const { isFilled } = await $.prompt.fill({ text: `${NEW_ISSUE_COMMAND} ${idea}` })
+  if (!isFilled) await $.ui.toast(`The prompt box took no text: type ${NEW_ISSUE_COMMAND} <idea>.`)
 }
 
 const runOnDefault = async ($: EngineInterface, operation: (run: Run, defaultBranch: string) => Promise<string>) => {
@@ -376,7 +393,7 @@ const refresh = async ($: EngineInterface, trigger: string) => {
 }
 
 // The toolbar, in its order: a new button is one more entry here.
-const toolbarOf = ($: EngineInterface): readonly ToolbarButton[] => [
+const toolbarOf = ($: EngineInterface, hasSkills: boolean): readonly ToolbarButton[] => [
   {
     key: 'refresh',
     icon: { terminal: '\uf021', other: '↻' },
@@ -403,6 +420,15 @@ const toolbarOf = ($: EngineInterface): readonly ToolbarButton[] => [
     isShown: state => state !== null,
     isExclusive: true,
     run: () => runOnDefault($, pull),
+  },
+  {
+    key: NEW_ISSUE,
+    icon: { terminal: '\uf067', other: '+' },
+    tooltip: () => 'New issue',
+    isShown: () => hasSkills,
+    // only opens the confirm row: the Action behind it takes the lock
+    isExclusive: false,
+    run: () => confirm($, NEW_ISSUE),
   },
 ]
 
@@ -573,10 +599,11 @@ export const register: Register = (on, options) => {
     const words = WORDS[snap.tracker ?? 'gitlab']
     const nextAt = await read($, nextCheckAt)
     const now = await $.clock.now()
-    const confirmingNumber = await read($, confirming)
+    const confirmingTarget = await read($, confirming)
     const picked = await read($, pickedModel)
     const state = await read($, branch)
     const commands = new Set((await $.command.list()).map(one => one.name))
+    const hasSkills = [...commands].some(name => name.startsWith(SKILLS_PREFIX))
     const isTerminal = e.surface === 'terminal'
     // A rule that never wraps: a line wider than any pane, clipped by its one-row box.
     const rule = (
@@ -621,10 +648,39 @@ export const register: Register = (on, options) => {
       )
     }
 
-    const toolbar = await drawToolbar($, { Box, Button, Text }, toolbarOf($), state, {
+    const toolbar = await drawToolbar($, { Box, Button, Text }, toolbarOf($, hasSkills), state, {
       surface: e.surface,
       isFocused: e.props.isFocused,
     })
+    // The row that asks before an Action, in its card or under the toolbar.
+    const confirmRow = (target: ConfirmTarget, button: string, modelKey: ModelKey, run: (model: string) => Promise<void>) => {
+      const { isOffered, ...preselected } = snap.models
+      const model = isOffered ? (picked ?? preselected[modelKey]) : SESSION
+      return (
+        <Box flexWrap="wrap" justifyContent="flex-end" alignItems="flex-start" columnGap={1}>
+          {isOffered && (
+            // Select has no color props, so this Box paints it, its open menu too; hover needs the key.
+            <Box key={`picker:${target}`} backgroundColor={PICKER_BG} hover={{ backgroundColor: PICKER_HOVER_BG }}>
+              <Text color={BLUE}>{'[ '}</Text>
+              <Select
+                key={`model:${target}`}
+                label="Model"
+                value={model}
+                options={[...new Set([...CHOICES, ...Object.values(preselected)])].map(value => ({ value }))}
+                onSelect={value => update($, pickedModel, () => value)}
+              />
+              <Text color={BLUE}>{' ]'}</Text>
+            </Box>
+          )}
+          <Button key={`run:${target}`} variant="primary" onPress={() => run(model)}>
+            <Text>{`Clear and ${button.toLowerCase()}`}</Text>
+          </Button>
+          <Button key={`cancel:${target}`} onPress={() => confirm($, null)}>
+            <Text>Cancel</Text>
+          </Button>
+        </Box>
+      )
+    }
     const header = (
       <Box flexDirection="column">
         <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>
@@ -635,6 +691,11 @@ export const register: Register = (on, options) => {
         </Box>
         {state && indicator(Text, state, e.surface)}
         {toolbar}
+        {hasSkills &&
+          confirmingTarget === NEW_ISSUE &&
+          confirmRow(NEW_ISSUE, 'New issue', 'newIssue', model =>
+            runAction($, NEW_ISSUE_COMMAND, model, () => prepareNewIssue($)),
+          )}
       </Box>
     )
     const footer = (
@@ -867,8 +928,6 @@ export const register: Register = (on, options) => {
       const first = one.labels.map(name => actions.find(a => a.label === name)).find(a => a !== undefined)
       const action = first && commands.has(first.command) ? first : undefined
       const linked = open.find(mr => mr.issue === one.number)
-      const { isOffered, ...preselected } = snap.models
-      const model = !isOffered || !action ? SESSION : (picked ?? preselected[action.modelKey])
       return (
         <Box
           flexDirection="column"
@@ -893,36 +952,19 @@ export const register: Register = (on, options) => {
                 new
               </Text>
             )}
-            {action && confirmingNumber !== one.number && (
+            {action && confirmingTarget !== one.number && (
               <Button key={`action:${one.number}`} variant="primary" onPress={() => confirm($, one.number)}>
                 <Text>{`▶ ${action.button}`}</Text>
               </Button>
             )}
           </Box>
-          {action && confirmingNumber === one.number && (
-            <Box flexWrap="wrap" justifyContent="flex-end" alignItems="flex-start" columnGap={1}>
-              {isOffered && (
-                // Select has no color props, so this Box paints it, its open menu too; hover needs the key.
-                <Box key={`picker:${one.number}`} backgroundColor={PICKER_BG} hover={{ backgroundColor: PICKER_HOVER_BG }}>
-                  <Text color={BLUE}>{'[ '}</Text>
-                  <Select
-                    key={`model:${one.number}`}
-                    label="Model"
-                    value={model}
-                    options={[...new Set([...CHOICES, ...Object.values(preselected)])].map(value => ({ value }))}
-                    onSelect={value => update($, pickedModel, () => value)}
-                  />
-                  <Text color={BLUE}>{' ]'}</Text>
-                </Box>
-              )}
-              <Button key={`run:${one.number}`} variant="primary" onPress={() => runAction($, action, one.number, model)}>
-                <Text>{`Clear and ${action.button.toLowerCase()}`}</Text>
-              </Button>
-              <Button key={`cancel:${one.number}`} onPress={() => confirm($, null)}>
-                <Text>Cancel</Text>
-              </Button>
-            </Box>
-          )}
+          {action &&
+            confirmingTarget === one.number &&
+            confirmRow(one.number, action.button, action.modelKey, model =>
+              runAction($, slash(action, one.number), model, () =>
+                $.command.run({ command: action.command, args: `#${one.number}` }),
+              ),
+            )}
           <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>
             <Box flexWrap="wrap" columnGap={1} flexShrink={1}>
               {one.labels.map(chip)}
