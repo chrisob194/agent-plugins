@@ -1777,7 +1777,6 @@ for (const tracker of TRACKERS)
     const world = newWorld(tracker)
     world.issuesFailure = 'HTTP 502: Bad Gateway'
     await setup($, on, world)
-    const { title } = MR_WORDS[tracker]
     const message = `${tracker === 'github' ? 'GitHub' : 'GitLab'} API error: HTTP 502: Bad Gateway`
     for (const surface of SURFACES) {
       const ui = await $.ui.mount({ ...PANE, surface })

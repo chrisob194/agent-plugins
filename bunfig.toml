@@ -3,3 +3,15 @@ printWidth = 120
 semi = false
 singleQuote = true
 arrowParens = "avoid"
+
+[lint.rules]
+"eqeqeq" = "error"
+"no-console" = "error"
+"no-var" = "error"
+"prefer-const" = "error"
+"import/no-cycle" = "error"
+"import/no-duplicates" = "error"
+"@typescript-eslint/no-explicit-any" = "error"
+"@typescript-eslint/consistent-type-imports" = "error"
+"@typescript-eslint/no-floating-promises" = "error"
+"@typescript-eslint/no-misused-promises" = "error"
