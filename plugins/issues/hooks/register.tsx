@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { ElementTable, EngineInterface, PluginOptions, Register, RenderChildren, SessionLoadInput, Timer } from 'claude-code'
+import type { ElementTable, EngineInterface, PluginOptions, Register, RenderChildren, SessionLoadInput, SettingsSource, Timer } from 'claude-code'
 
 import type {
   BranchState,
@@ -18,6 +18,7 @@ import { DEFAULT_ROLES, PAGE_SIZE, resolveConfig, resolveDriver, wordOf } from '
 import type { Config, Driver, Run } from './drivers'
 import { align, changesBranch, describe, pull, readBranch } from './git'
 import type { Tone } from './git'
+import { CHOICES, DEFAULT_MODELS, SESSION, hearRow, switchModel } from './model'
 
 const PANE = 'issues'
 const AMBER = '#f0b35a'
@@ -37,10 +38,10 @@ const TONES: Record<Tone, string | undefined> = {
 const triageOf = (roles: Roles) => [roles.needsTriage, roles.readyForAgent, roles.readyForHuman]
 // The next skill for an issue, from the first of its labels found here.
 const actionsOf = (roles: Roles) => [
-  { label: roles.needsTriage, button: 'Triage', command: 'mattpocock-skills:triage' },
-  { label: roles.readyForAgent, button: 'Implement', command: 'mattpocock-skills:implement' },
-  { label: roles.wayfinderMap, button: 'Wayfind', command: 'mattpocock-skills:wayfinder' },
-]
+  { label: roles.needsTriage, button: 'Triage', command: 'mattpocock-skills:triage', modelKey: 'triage' },
+  { label: roles.readyForAgent, button: 'Implement', command: 'mattpocock-skills:implement', modelKey: 'implement' },
+  { label: roles.wayfinderMap, button: 'Wayfind', command: 'mattpocock-skills:wayfinder', modelKey: 'wayfind' },
+] as const
 type Action = ReturnType<typeof actionsOf>[number]
 const slash = (action: Action, number: number) => `/${action.command.split(':')[1]} #${number}`
 // Each tracker's own words (GitHub's Actions stays in the UI: Action names the skill buttons); GitLab's before the first refresh.
@@ -80,16 +81,18 @@ const EMPTY: Snapshot = {
   pipelines: null,
   pipelinesError: null,
   roles: DEFAULT_ROLES,
+  models: DEFAULT_MODELS,
   tracker: null,
   defaultBranch: null,
 }
 const snapshot = atom({ plugin: 'issues', key: 'snapshot' } as const, EMPTY, {
-  shape: 'snapshot-5',
+  shape: 'snapshot-6',
 })
 const filter = atom({ plugin: 'issues', key: 'filter' } as const, null)
 const nextCheckAt = atom({ plugin: 'issues', key: 'nextCheckAt' } as const, 0)
 const detected = atom({ plugin: 'issues', key: 'detected' } as const, [])
 const confirming = atom({ plugin: 'issues', key: 'confirming' } as const, null)
+const pickedModel = atom({ plugin: 'issues', key: 'pickedModel' } as const, null)
 const branch = atom({ plugin: 'issues', key: 'branch' } as const, null)
 const tab = atom({ plugin: 'issues', key: 'tab' } as const, 'issues')
 const mergeRequestFilter = atom({ plugin: 'issues', key: 'mergeRequestFilter' } as const, 'open')
@@ -110,14 +113,36 @@ const confirmText = (shown: string, state: BranchState | null) => {
   return `Pull ${state.defaultBranch}, clear this session and run ${shown}?`
 }
 
-const runAction = async ($: EngineInterface, action: Action, number: number) => {
-  await update($, confirming, () => null)
+// Opens a card's confirm row, or closes it with null; a pick never outlives its row.
+const confirm = async ($: EngineInterface, number: number | null) => {
+  await update($, pickedModel, () => null)
+  await update($, confirming, () => number)
+}
+
+// One Action starts at a time: two would align, clear and switch the model over each other.
+let isStarting = false
+
+const runAction = async ($: EngineInterface, action: Action, number: number, model: string) => {
+  await confirm($, null)
   const shown = slash(action, number)
   // $.command.run would queue until idle (a turn, or a prompt waiting mid-turn): refuse instead.
   if ((await $.session.info()).state?.status !== 'idle') {
     await $.ui.toast(`Claude is working: run ${shown} again when the turn ends.`)
     return
   }
+  if (isStarting) {
+    await $.ui.toast(`Another action is starting: ${shown} not run.`)
+    return
+  }
+  isStarting = true
+  try {
+    await startAction($, shown, action, number, model)
+  } finally {
+    isStarting = false
+  }
+}
+
+const startAction = async ($: EngineInterface, shown: string, action: Action, number: number, model: string) => {
   const { defaultBranch } = await read($, snapshot)
   const refusal =
     defaultBranch === null
@@ -130,6 +155,11 @@ const runAction = async ($: EngineInterface, action: Action, number: number) => 
   }
   try {
     await $.command.run({ command: 'clear' })
+    const failure = model === SESSION ? undefined : await switchModel($, model)
+    if (failure !== undefined) {
+      await $.ui.toast(`${shown} not run: /model ${model} failed: ${failure}`)
+      return
+    }
     await $.command.run({ command: action.command, args: `#${number}` })
   } catch (err) {
     await $.ui.toast(`${shown} failed: ${err instanceof Error ? err.message : String(err)}`)
@@ -163,20 +193,23 @@ const runIn =
   argv =>
     $.process.run(argv, { timeoutMs: 60_000 })
 
-// The options read again from the merged settings, so a change applies without a restart.
+// Lowest precedence first, as Claude merges them.
+const SOURCES: SettingsSource[] = ['user', 'project', 'local', 'flag', 'policy']
+
+// Read at each refresh so a change needs no restart, and by source: the engine's merge drops the project files' pluginConfigs.
 const readConfig = async ($: EngineInterface): Promise<Config> => {
-  let pluginConfigs: unknown
+  let sources: unknown[] = []
   try {
-    pluginConfigs = await $.settings.read({ key: 'pluginConfigs' })
+    sources = await Promise.all(SOURCES.map(async source => (await $.settings.read({ source })).pluginConfigs))
   } catch {
     // unreadable settings: the options the module loaded with stand
   }
-  return resolveConfig(pluginConfigs, loaded)
+  return resolveConfig(sources, loaded)
 }
 
 const fetchOnce = async ($: EngineInterface, trigger: string) => {
   const at = await $.clock.now()
-  const { tracker, roles } = await readConfig($)
+  const { tracker, roles, models } = await readConfig($)
   const run = runIn($)
   const driver = await resolveDriver(tracker, run)
   current = driver
@@ -209,6 +242,7 @@ const fetchOnce = async ($: EngineInterface, trigger: string) => {
         trigger,
         error: null,
         roles,
+        models,
         tracker: driver.name,
         defaultBranch,
       }
@@ -220,7 +254,7 @@ const fetchOnce = async ($: EngineInterface, trigger: string) => {
     }
   } catch (err) {
     // The last good lists stay as the baseline for "new", but the pane shows the error.
-    await update($, snapshot, prev => ({ ...prev, at, trigger, error: wordOf(err, driver.cli), roles }))
+    await update($, snapshot, prev => ({ ...prev, at, trigger, error: wordOf(err, driver.cli), roles, models }))
   }
   // a failed fetch keeps the last known default branch
   await rereadBranch($)
@@ -411,6 +445,12 @@ export const register: Register = (on, options) => {
     return ran
   })
 
+  on('session.append', { door: 'command' }, async (_, e, next) => {
+    const kept = await next(e)
+    hearRow(e.message)
+    return kept
+  })
+
   on('prompt.submit', ($, e, next) => {
     // Checked in the background: the prompt never waits on it.
     void (async () => {
@@ -488,7 +528,7 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Button, Link, Text } = $.ui.resolve(e)
+    const { Box, Button, Link, Select, Text } = $.ui.resolve(e)
     const snap = await read($, snapshot)
     const selected = await read($, filter)
     const selectedTab = await read($, tab)
@@ -498,6 +538,7 @@ export const register: Register = (on, options) => {
     const nextAt = await read($, nextCheckAt)
     const now = await $.clock.now()
     const confirmingNumber = await read($, confirming)
+    const picked = await read($, pickedModel)
     const state = await read($, branch)
     const commands = new Set((await $.command.list()).map(one => one.name))
     const isTerminal = e.surface === 'terminal'
@@ -792,6 +833,8 @@ export const register: Register = (on, options) => {
       const first = one.labels.map(name => actions.find(a => a.label === name)).find(a => a !== undefined)
       const action = first && commands.has(first.command) ? first : undefined
       const linked = open.find(mr => mr.issue === one.number)
+      const { isOffered, ...preselected } = snap.models
+      const model = !isOffered || !action ? SESSION : (picked ?? preselected[action.modelKey])
       return (
         <Box
           flexDirection="column"
@@ -817,20 +860,38 @@ export const register: Register = (on, options) => {
               </Text>
             )}
             {action && confirmingNumber !== one.number && (
-              <Button key={`action:${one.number}`} variant="primary" onPress={() => update($, confirming, () => one.number)}>
+              <Button key={`action:${one.number}`} variant="primary" onPress={() => confirm($, one.number)}>
                 <Text>{`▶ ${action.button}`}</Text>
               </Button>
             )}
           </Box>
           {action && confirmingNumber === one.number && (
-            <Box flexWrap="wrap" columnGap={1}>
-              <Text wrap="wrap">{confirmText(slash(action, one.number), state)}</Text>
-              <Button key={`run:${one.number}`} variant="primary" onPress={() => runAction($, action, one.number)}>
-                <Text>Clear and run</Text>
-              </Button>
-              <Button key={`cancel:${one.number}`} onPress={() => update($, confirming, () => null)}>
-                <Text>Cancel</Text>
-              </Button>
+            <Box flexDirection="column">
+              <Box flexWrap="wrap" columnGap={1}>
+                <Text wrap="wrap">{confirmText(slash(action, one.number), state)}</Text>
+                {isOffered && (
+                  <Select
+                    key={`model:${one.number}`}
+                    label="Model"
+                    value={model}
+                    options={[...new Set([...CHOICES, ...Object.values(preselected)])].map(value => ({ value }))}
+                    onSelect={value => update($, pickedModel, () => value)}
+                  />
+                )}
+                <Button key={`run:${one.number}`} variant="primary" onPress={() => runAction($, action, one.number, model)}>
+                  <Text>Clear and run</Text>
+                </Button>
+                <Button key={`cancel:${one.number}`} onPress={() => confirm($, null)}>
+                  <Text>Cancel</Text>
+                </Button>
+              </Box>
+              {isOffered && (
+                <Text dimColor wrap="wrap">
+                  {model === SESSION
+                    ? "Keeps the session's model and your default."
+                    : `${model} also becomes your default model for new sessions.`}
+                </Text>
+              )}
             </Box>
           )}
           <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>

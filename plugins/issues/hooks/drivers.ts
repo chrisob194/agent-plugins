@@ -1,6 +1,7 @@
 import type { PluginOptions } from 'claude-code'
 
-import type { Issue, Label, MergeRequest, MergeRequestPages, Pipeline, PipelineState, Roles, TrackerName } from '../types'
+import type { Issue, Label, MergeRequest, MergeRequestPages, Models, Pipeline, PipelineState, Roles, TrackerName } from '../types'
+import { DEFAULT_MODELS } from './model'
 
 // A failure whose message is what the pane and the summary row show.
 export class Problem extends Error {}
@@ -346,7 +347,7 @@ const github: Driver = {
 
 const DRIVERS: Record<TrackerName, Driver> = { github, gitlab }
 
-export type Config = { tracker: 'auto' | TrackerName; roles: Roles }
+export type Config = { tracker: 'auto' | TrackerName; roles: Roles; models: Models }
 
 export const DEFAULT_ROLES: Roles = {
   needsTriage: 'needs-triage',
@@ -363,7 +364,14 @@ const ROLE_OPTIONS: Record<keyof Roles, string> = {
   wayfinderMap: 'wayfinderMapLabel',
 }
 
-// This plugin's entry in the merged settings: installed as issues@<marketplace>, issues@inline by --plugin-dir.
+// Each Action's own model option.
+const MODEL_OPTIONS: Record<Exclude<keyof Models, 'isOffered' | 'default'>, string> = {
+  triage: 'triageModel',
+  implement: 'implementModel',
+  wayfind: 'wayfindModel',
+}
+
+// This plugin's entry in one source's pluginConfigs: installed as issues@<marketplace>, issues@inline by --plugin-dir.
 const ownOptions = (pluginConfigs: unknown): Record<string, unknown> | undefined => {
   if (typeof pluginConfigs !== 'object' || pluginConfigs === null) return undefined
   const [, entry] =
@@ -372,10 +380,10 @@ const ownOptions = (pluginConfigs: unknown): Record<string, unknown> | undefined
   return typeof options === 'object' && options !== null ? (options as Record<string, unknown>) : undefined
 }
 
-// The plugin's entry in the merged settings when there is one, so a removed option falls back to its default;
-// else the options the module loaded with.
-export const resolveConfig = (pluginConfigs: unknown, loaded: PluginOptions): Config => {
-  const options: Record<string, unknown> = ownOptions(pluginConfigs) ?? loaded
+// Later sources win; the options the module loaded with count only when no source has any, so a removed one falls back to its default.
+export const resolveConfig = (sources: unknown[], loaded: PluginOptions): Config => {
+  const own = sources.map(ownOptions).filter(one => one !== undefined)
+  const options: Record<string, unknown> = own.length > 0 ? Object.assign({}, ...own) : loaded
   const text = (key: string, fallback: string) => {
     const value = options[key]
     return typeof value === 'string' && value.trim() !== '' ? value.trim() : fallback
@@ -384,7 +392,11 @@ export const resolveConfig = (pluginConfigs: unknown, loaded: PluginOptions): Co
   const roles = { ...DEFAULT_ROLES }
   for (const role of Object.keys(ROLE_OPTIONS) as (keyof Roles)[])
     roles[role] = text(ROLE_OPTIONS[role], DEFAULT_ROLES[role])
-  return { tracker: tracker in DRIVERS ? (tracker as TrackerName) : 'auto', roles }
+  const models = { ...DEFAULT_MODELS, isOffered: options.modelPicker !== false }
+  models.default = text('defaultModel', DEFAULT_MODELS.default)
+  for (const key of Object.keys(MODEL_OPTIONS) as (keyof typeof MODEL_OPTIONS)[])
+    models[key] = text(MODEL_OPTIONS[key], models.default)
+  return { tracker: tracker in DRIVERS ? (tracker as TrackerName) : 'auto', roles, models }
 }
 
 // The host of a remote URL, scp-like (git@host:path) or with a scheme.
