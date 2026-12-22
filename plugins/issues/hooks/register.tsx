@@ -126,7 +126,7 @@ const runAction = async ($: EngineInterface, action: Action, number: number, mod
     return
   }
   // one Action starts at a time: two would align, clear and switch the model over each other
-  await runExclusively($, shown, shown, () => startAction($, shown, action, number, model))
+  await runExclusively($, { key: shown, name: shown }, () => startAction($, shown, action, number, model))
 }
 
 const startAction = async ($: EngineInterface, shown: string, action: Action, number: number, model: string) => {
@@ -153,8 +153,7 @@ const startAction = async ($: EngineInterface, shown: string, action: Action, nu
   }
 }
 
-// Runs a git operation on the default branch, then redraws the indicator and shows the outcome.
-const operate = async ($: EngineInterface, operation: (run: Run, defaultBranch: string) => Promise<string>) => {
+const runOnDefault = async ($: EngineInterface, operation: (run: Run, defaultBranch: string) => Promise<string>) => {
   const { defaultBranch } = await read($, snapshot)
   if (defaultBranch === null) return
   const outcome = await operation(runIn($), defaultBranch)
@@ -165,7 +164,7 @@ const operate = async ($: EngineInterface, operation: (run: Run, defaultBranch: 
 const switchBranch = async ($: EngineInterface) => {
   // a switch would change the files under the agent's feet
   if (!(await isIdle($))) await $.ui.toast('Claude is working: switch again when the turn ends.')
-  else await operate($, switchToDefault)
+  else await runOnDefault($, switchToDefault)
 }
 
 // The options the module loaded with, under those read again at each refresh.
@@ -350,8 +349,10 @@ let reloadsList = false
 const refreshOnce = async ($: EngineInterface, trigger: string) => {
   await fetchOnce($, trigger)
   if (!reloadsList) return
-  reloadsList = false
   const { error } = await read($, snapshot)
+  // a failure leaves the reload to the queued refresh, when there is one
+  if (error !== null && queued !== undefined) return
+  reloadsList = false
   const shown = await read($, mergeRequestFilter)
   if (error === null && shown !== 'open' && (await read($, tab)) === 'mergeRequests') await loadPage($, shown, 1)
 }
@@ -401,7 +402,7 @@ const toolbarOf = ($: EngineInterface): readonly ToolbarButton[] => [
     tooltip: defaultBranch => `Pull ${defaultBranch}`,
     isShown: state => state !== null,
     isExclusive: true,
-    run: () => operate($, pull),
+    run: () => runOnDefault($, pull),
   },
 ]
 
@@ -620,8 +621,10 @@ export const register: Register = (on, options) => {
       )
     }
 
-    const place = { surface: e.surface, isFocused: e.props.isFocused }
-    const toolbar = await drawToolbar($, { Box, Button, Text }, toolbarOf($), state, place)
+    const toolbar = await drawToolbar($, { Box, Button, Text }, toolbarOf($), state, {
+      surface: e.surface,
+      isFocused: e.props.isFocused,
+    })
     const header = (
       <Box flexDirection="column">
         <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>

@@ -5,7 +5,7 @@ import type { BranchState } from '../types'
 
 const TOOLTIP_BG = '#46557a'
 const TOOLTIP_INK = '#ffffff'
-const PREFIX = 'tool:'
+const PREFIX = 'toolbar:'
 // The surfaces with a pointer, where a hover can reveal the tooltip; any other shows it as the label.
 const HOVERING = ['terminal', 'desktop', 'vscode']
 
@@ -22,23 +22,24 @@ export type ToolbarButton = {
   run: () => Promise<void>
 }
 
-// The key of the toolbar button holding the keyboard focus.
 const focused = atom({ plugin: 'issues', key: 'focusedButton' } as const, null)
 
-// What holds the lock shared by the exclusive buttons and the start of an Action.
-let running: { key: string; name: string } | undefined
+// key tells a repeated press from another operation; name is how the toasts call it.
+type Operation = { key: string; name: string }
+// Holds the lock shared by the exclusive buttons and the start of an Action.
+let lockedBy: Operation | undefined
 
 // Function declarations: the engine follows $ across an import only into those.
-export async function runExclusively($: EngineInterface, key: string, name: string, work: () => Promise<void>) {
-  if (running !== undefined) {
-    if (running.key !== key) await $.ui.toast(`${running.name} is running: ${name} not run.`)
+export async function runExclusively($: EngineInterface, operation: Operation, work: () => Promise<void>) {
+  if (lockedBy !== undefined) {
+    if (lockedBy.key !== operation.key) await $.ui.toast(`${lockedBy.name} is running: ${operation.name} not run.`)
     return
   }
-  running = { key, name }
+  lockedBy = operation
   try {
     await work()
   } finally {
-    running = undefined
+    lockedBy = undefined
   }
 }
 
@@ -48,7 +49,7 @@ export async function followFocus($: EngineInterface, element: string | undefine
 
 async function press($: EngineInterface, button: ToolbarButton, name: string) {
   try {
-    if (button.isExclusive) await runExclusively($, button.key, name, button.run)
+    if (button.isExclusive) await runExclusively($, { key: button.key, name }, button.run)
     else await button.run()
   } catch (err) {
     await $.ui.toast(`${name} failed: ${err instanceof Error ? err.message : String(err)}`)
@@ -69,8 +70,18 @@ export async function drawToolbar(
     .map(one => ({ button: one, key: PREFIX + one.key, name: one.tooltip(state?.defaultBranch ?? '') }))
   const held = canHover ? shown.find(one => one.key === holder) : undefined
   // Hovered tooltips are painted over the focused one: as wide at least, so none of it is left showing.
-  const tooltip = (name: string) => (
-    <Text color={TOOLTIP_INK} wrap="clip">{` ${name.padEnd(held?.name.length ?? 0)} `}</Text>
+  const tooltip = (name: string, hoverOf?: string) => (
+    <Box
+      position="absolute"
+      top={0}
+      left={0}
+      flexShrink={0}
+      backgroundColor={TOOLTIP_BG}
+      // the engine refuses a hover display on a Box already shown
+      {...(hoverOf === undefined ? {} : { display: 'none' as const, hover: { scope: hoverOf, display: 'flex' as const } })}
+    >
+      <Text color={TOOLTIP_INK} wrap="clip">{` ${name.padEnd(held?.name.length ?? 0)} `}</Text>
+    </Box>
   )
   return (
     <Box flexWrap={canHover ? undefined : 'wrap'} columnGap={canHover ? 0 : 1}>
@@ -84,24 +95,8 @@ export async function drawToolbar(
       {canHover && (
         // An anchor after the last button: the tooltips hang off it, out of the flow, so they move nothing.
         <Box marginLeft={1}>
-          {held && (
-            <Box position="absolute" top={0} left={0} flexShrink={0} backgroundColor={TOOLTIP_BG}>
-              {tooltip(held.name)}
-            </Box>
-          )}
-          {shown.map(one => (
-            <Box
-              position="absolute"
-              top={0}
-              left={0}
-              flexShrink={0}
-              backgroundColor={TOOLTIP_BG}
-              display="none"
-              hover={{ scope: one.key, display: 'flex' }}
-            >
-              {tooltip(one.name)}
-            </Box>
-          ))}
+          {held && tooltip(held.name)}
+          {shown.map(one => tooltip(one.name, one.key))}
         </Box>
       )}
     </Box>

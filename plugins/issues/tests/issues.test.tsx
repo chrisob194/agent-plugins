@@ -281,6 +281,8 @@ type World = {
   failure?: string
   // resolves a held issues call, when set
   hold?: Promise<void>
+  // the project call fails once this resolves, when set
+  projectFailsAfter?: Promise<void>
   issueCalls: number
   // every tracker CLI argv run
   calls: string[][]
@@ -455,6 +457,11 @@ const setup = async ($: Parameters<TestBody>[0], on: On, world: World) => {
     const isIssues = cli === 'gh' ? noun === 'issue' : String(argv[2]).includes('/issues')
     const isMergeRequests = cli === 'gh' ? noun === 'pr' : String(argv[2]).includes('/merge_requests')
     const isPipelines = cli === 'gh' ? noun === 'run' : String(argv[2]).includes('/pipelines')
+    const isProject = cli === 'gh' ? noun === 'repo' : argv[2] === 'projects/:id'
+    if (isProject && world.projectFailsAfter !== undefined) {
+      await world.projectFailsAfter
+      return failed('HTTP 502')
+    }
     if (isIssues) {
       world.issueCalls += 1
       await world.hold
@@ -1206,7 +1213,7 @@ for (const [name, change] of [
       for (const mount of [PANE, BAND]) {
         const ui = await $.ui.mount({ ...mount, surface })
         expect(await ui.find({ type: 'Text', text: /^on / }), `${mount.component} ${surface}`).toBeUndefined()
-        expect((await ui.findAll({ type: 'Button', text: TOOL_ICON })).map(one => one.key)).toEqual(mount === PANE ? ['tool:refresh'] : [])
+        expect((await ui.findAll({ type: 'Button', text: TOOL_ICON })).map(one => one.key)).toEqual(mount === PANE ? ['toolbar:refresh'] : [])
         await ui.unmount()
       }
   })
@@ -1295,7 +1302,7 @@ test('Pull on the default branch fetches and fast-forwards it', async ($, on) =>
   for (const surface of SURFACES) {
     await startOver($, kit, world, { unfetched: 3 })
     const ui = await $.ui.mount({ ...PANE, surface })
-    await ui.press({ key: 'tool:pull' })
+    await ui.press({ key: 'toolbar:pull' })
     await kit.clock.settle()
     expect(world.gitCalls).toContainEqual(['fetch', 'origin'])
     expect(world.gitCalls).toContainEqual(['merge', '--ff-only', 'origin/main'])
@@ -1312,7 +1319,7 @@ test('Pull on another branch fast-forwards the default branch without switching'
   for (const surface of SURFACES) {
     await startOver($, kit, world, { branch: 'feat/x', unfetched: 2 })
     const ui = await $.ui.mount({ ...PANE, surface })
-    await ui.press({ key: 'tool:pull' })
+    await ui.press({ key: 'toolbar:pull' })
     await kit.clock.settle()
     expect(world.gitCalls).toContainEqual(['fetch', 'origin', 'main:main'])
     expect(world.gitCalls.filter(args => args[0] === 'switch' || args[0] === 'merge')).toEqual([])
@@ -1339,7 +1346,7 @@ for (const [name, git, toast] of PULL_REFUSED)
     for (const surface of SURFACES) {
       await startOver($, kit, world, git)
       const ui = await $.ui.mount({ ...PANE, surface })
-      await ui.press({ key: 'tool:pull' })
+      await ui.press({ key: 'toolbar:pull' })
       await kit.clock.settle()
       expect(kit.toasts).toEqual([toast])
       expect(world.gitCalls.filter(args => args[0] === 'merge' || (args.length === 3 && args[0] === 'fetch'))).toEqual([])
@@ -2121,7 +2128,7 @@ for (const modelPicker of [true, false])
 // The toolbar (#35).
 
 const toolbarOf = async (ui: { findAll: (query: { type: 'Button' }) => Promise<{ key: string | undefined; text: string }[]> }) =>
-  (await ui.findAll({ type: 'Button' })).filter(one => one.key?.startsWith('tool:')).map(one => [one.key, one.text])
+  (await ui.findAll({ type: 'Button' })).filter(one => one.key?.startsWith('toolbar:')).map(one => [one.key, one.text])
 // The person's Tab or click moving the pane's focus ring onto an element, or onto one of the engine's own stops.
 const focusOn = ($: Parameters<TestBody>[0], element?: string) =>
   $.ui.focus({ component: 'Pane', requestId: 'issues', plugin: 'issues', element, origin: { kind: 'person' } })
@@ -2135,9 +2142,9 @@ test('the toolbar shows Refresh and Pull on the default branch, Switch too on an
     const [refresh, home, pull] = icons[surface].map(icon => ` ${icon} `)
     await startOver($, kit, world, {})
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await toolbarOf(ui)).toEqual([['tool:refresh', refresh], ['tool:pull', pull]])
+    expect(await toolbarOf(ui)).toEqual([['toolbar:refresh', refresh], ['toolbar:pull', pull]])
     await startOver($, kit, world, { branch: 'feat/x' })
-    expect(await toolbarOf(ui)).toEqual([['tool:refresh', refresh], ['tool:switch', home], ['tool:pull', pull]])
+    expect(await toolbarOf(ui)).toEqual([['toolbar:refresh', refresh], ['toolbar:switch', home], ['toolbar:pull', pull]])
     expect(await ui.find({ type: 'Text', text: /^Pull main$/ })).toBeUndefined()
     await ui.unmount()
   }
@@ -2167,10 +2174,10 @@ test('each button has a hidden tooltip out of the flow; the keyboard focus shows
       return boxes.map(one => [one.text.trim(), one.props.display])
     }
     expect(await tooltips(true)).toEqual(hidden)
-    expect(await tooltips(true, 'tool:switch')).toEqual([['Switch to main', undefined], ...hidden])
+    expect(await tooltips(true, 'toolbar:switch')).toEqual([['Switch to main', undefined], ...hidden])
     expect(await tooltips(false)).toEqual(hidden)
     expect(await tooltips(true, 'tab:issues')).toEqual(hidden)
-    expect(await tooltips(true, 'tool:pull', undefined)).toEqual(hidden)
+    expect(await tooltips(true, 'toolbar:pull', undefined)).toEqual(hidden)
   }
 })
 
@@ -2181,7 +2188,7 @@ test('Refresh refetches the three tabs and the branch, and says it was asked for
     const before = [world.issueCalls, world.mergeRequestCalls.length, world.pipelineCalls.length]
     world.git.branch = `feat/${surface}`
     const ui = await $.ui.mount({ ...PANE, surface })
-    await ui.press({ key: 'tool:refresh' })
+    await ui.press({ key: 'toolbar:refresh' })
     await clock.settle()
     expect([world.issueCalls, world.mergeRequestCalls.length, world.pipelineCalls.length]).toEqual(before.map(n => n + 1))
     expect(await ui.find({ type: 'Text', text: exactly('refreshed now · on request') })).toBeDefined()
@@ -2199,9 +2206,9 @@ test('Refresh pressed during a refresh queues one more, whatever the presses', a
     let release = () => {}
     world.hold = new Promise(resolve => (release = resolve))
     const ui = await $.ui.mount({ ...PANE, surface })
-    const presses = [ui.press({ key: 'tool:refresh' })]
+    const presses = [ui.press({ key: 'toolbar:refresh' })]
     await clock.settle()
-    presses.push(ui.press({ key: 'tool:refresh' }), ui.press({ key: 'tool:refresh' }))
+    presses.push(ui.press({ key: 'toolbar:refresh' }), ui.press({ key: 'toolbar:refresh' }))
     await clock.settle()
     expect(world.issueCalls).toBe(before + 1)
     world.hold = undefined
@@ -2219,12 +2226,12 @@ test('Refresh stays on a pane that shows an error, and a failed one toasts nothi
   for (const surface of SURFACES) {
     world.failure = 'missing'
     const ui = await $.ui.mount({ ...PANE, surface })
-    await ui.press({ key: 'tool:refresh' })
+    await ui.press({ key: 'toolbar:refresh' })
     await clock.settle()
     expect(await ui.find({ type: 'Button', key: 'tab:issues' })).toBeUndefined()
     expect(toasts).toEqual([])
     world.failure = undefined
-    await ui.press({ key: 'tool:refresh' })
+    await ui.press({ key: 'toolbar:refresh' })
     await clock.settle()
     expect(await ui.find({ type: 'Button', key: 'tab:issues' })).toBeDefined()
     await ui.unmount()
@@ -2245,7 +2252,7 @@ for (const tracker of TRACKERS)
       expect(await ui.findAll({ type: 'Link' })).toHaveLength(40)
 
       world.mergeRequestCalls = []
-      await ui.press({ key: 'tool:refresh' })
+      await ui.press({ key: 'toolbar:refresh' })
       await clock.settle()
       expect(world.mergeRequestCalls).toHaveLength(2)
       expect(await ui.findAll({ type: 'Link' })).toHaveLength(20)
@@ -2253,12 +2260,39 @@ for (const tracker of TRACKERS)
 
       await ui.press({ key: 'tab:issues' })
       world.mergeRequestCalls = []
-      await ui.press({ key: 'tool:refresh' })
+      await ui.press({ key: 'toolbar:refresh' })
       await clock.settle()
       expect(world.mergeRequestCalls).toHaveLength(1)
       await ui.unmount()
     }
   })
+
+test('a refresh that fails under a pressed Refresh leaves the list reload to the queued one', async ($, on) => {
+  const world = newWorld()
+  world.mergeRequests = [...MERGE_REQUESTS, ...history('merged', 5, 100)]
+  const { clock } = await setup($, on, world)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'tab:mergeRequests' })
+    await ui.press({ key: 'mr:merged' })
+    await clock.settle()
+
+    let release = () => {}
+    world.projectFailsAfter = new Promise(resolve => (release = resolve))
+    await $.tool.call({ tool: 'Bash', command: 'glab issue list' })
+    await clock.settle()
+    const pressed = ui.press({ key: 'toolbar:refresh' })
+    await clock.settle()
+    world.mergeRequestCalls = []
+    // the refresh under way fails; the queued one finds the tracker back
+    world.projectFailsAfter = undefined
+    release()
+    await pressed
+    await clock.settle()
+    expect(world.mergeRequestCalls.filter(argv => argv.join(' ').includes('merged'))).toHaveLength(1)
+    await ui.unmount()
+  }
+})
 
 for (const [name, git] of [
   ['a clean tree', {}],
@@ -2271,13 +2305,13 @@ for (const [name, git] of [
     for (const surface of SURFACES) {
       await startOver($, kit, world, { branch: 'feat/x', ...git })
       const ui = await $.ui.mount({ ...PANE, surface })
-      await ui.press({ key: 'tool:switch' })
+      await ui.press({ key: 'toolbar:switch' })
       await kit.clock.settle()
       expect(kit.toasts).toEqual(['Switched to main.'])
       expect(world.git.branch).toBe('main')
       expect(switches(world)).toEqual([['switch', 'main']])
       expect(world.gitCalls.filter(args => args[0] === 'fetch' || args[0] === 'merge')).toEqual([])
-      expect(await ui.find({ key: 'tool:switch' })).toBeUndefined()
+      expect(await ui.find({ key: 'toolbar:switch' })).toBeUndefined()
       await ui.unmount()
     }
   })
@@ -2298,7 +2332,7 @@ for (const [name, git, status, toast] of SWITCH_REFUSED)
     for (const surface of SURFACES) {
       await startOver($, kit, world, { branch: 'feat/x', ...git })
       const ui = await $.ui.mount({ ...PANE, surface })
-      await ui.press({ key: 'tool:switch' })
+      await ui.press({ key: 'toolbar:switch' })
       await kit.clock.settle()
       expect(kit.toasts).toEqual([toast])
       expect(world.git.branch).toBe('feat/x')
@@ -2315,11 +2349,11 @@ test('while a Pull runs, a second Pull does nothing, and Switch and an Action ar
     let release = () => {}
     world.git.hold = new Promise(resolve => (release = resolve))
     const ui = await $.ui.mount({ ...PANE, surface })
-    const pulling = ui.press({ key: 'tool:pull' })
+    const pulling = ui.press({ key: 'toolbar:pull' })
     await kit.clock.settle()
-    await ui.press({ key: 'tool:pull' })
+    await ui.press({ key: 'toolbar:pull' })
     expect(kit.toasts).toEqual([])
-    await ui.press({ key: 'tool:switch' })
+    await ui.press({ key: 'toolbar:switch' })
     await ui.press({ key: 'action:40' })
     await ui.press({ key: 'run:40' })
     expect(kit.toasts).toEqual(['Pull main is running: Switch to main not run.', 'Pull main is running: /implement #40 not run.'])
@@ -2330,7 +2364,7 @@ test('while a Pull runs, a second Pull does nothing, and Switch and an Action ar
     await pulling
     expect(kit.toasts.at(-1)).toBe('Pulled main from origin.')
     expect(fetches(world)).toHaveLength(2)
-    await ui.press({ key: 'tool:switch' })
+    await ui.press({ key: 'toolbar:switch' })
     expect(kit.toasts.at(-1)).toBe('Switched to main.')
     await ui.unmount()
   }
@@ -2347,8 +2381,8 @@ test('while an Action starts, Pull and Switch are refused by its name', async ($
     await ui.press({ key: 'action:40' })
     const starting = ui.press({ key: 'run:40' })
     await kit.clock.settle()
-    await ui.press({ key: 'tool:switch' })
-    await ui.press({ key: 'tool:pull' })
+    await ui.press({ key: 'toolbar:switch' })
+    await ui.press({ key: 'toolbar:pull' })
     expect(kit.toasts).toEqual(['/implement #40 is running: Switch to main not run.', '/implement #40 is running: Pull main not run.'])
     release()
     await starting
@@ -2364,11 +2398,11 @@ test('a button that breaks says so in a toast and frees the lock', async ($, on)
     await startOver($, kit, world, { branch: 'feat/x' })
     world.isInfoBroken = true
     const ui = await $.ui.mount({ ...PANE, surface })
-    await ui.press({ key: 'tool:switch' })
+    await ui.press({ key: 'toolbar:switch' })
     expect(kit.toasts).toHaveLength(1)
     expect(kit.toasts[0]).toMatch(/^Switch to main failed: ./)
     world.isInfoBroken = false
-    await ui.press({ key: 'tool:switch' })
+    await ui.press({ key: 'toolbar:switch' })
     expect(kit.toasts.at(-1)).toBe('Switched to main.')
     await ui.unmount()
   }
