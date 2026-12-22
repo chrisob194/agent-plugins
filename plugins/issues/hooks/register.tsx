@@ -18,6 +18,7 @@ import { DEFAULT_ROLES, PAGE_SIZE, resolveConfig, resolveDriver, wordOf } from '
 import type { Config, Driver, Run } from './drivers'
 import { align, changesBranch, describe, pull, readBranch } from './git'
 import type { Tone } from './git'
+import { drawPrototype, focusPrototype } from './toolbar.prototype'
 import { CHOICES, DEFAULT_MODELS, SESSION, hearRow, switchModel } from './model'
 
 const PANE = 'issues'
@@ -521,6 +522,13 @@ export const register: Register = (on, options) => {
     )
   })
 
+  // PROTOTYPE #35: the tooltip follows the keyboard too.
+  on('ui.focus', { requestId: PANE }, async ($, e, next) => {
+    const moved = await next(e)
+    await focusPrototype($, e.element)
+    return moved
+  })
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Link, Select, Text } = $.ui.resolve(e)
     const snap = await read($, snapshot)
@@ -579,24 +587,12 @@ export const register: Register = (on, options) => {
       )
     }
 
-    const header = (
-      <Box flexDirection="column">
-        <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>
-          {snap.project !== '' && <Text bold>{snap.project}</Text>}
-          <Text dimColor>
-            {snap.at === 0 ? 'loading…' : `refreshed ${ago(now - snap.at)} · ${snap.trigger}`}
-          </Text>
-        </Box>
-        {state && (
-          <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>
-            {indicator(Text, state, e.surface)}
-            <Button key="pull" onPress={() => pullDefault($)}>
-              <Text>{`Pull ${state.defaultBranch}`}</Text>
-            </Button>
-          </Box>
-        )}
-      </Box>
-    )
+    // PROTOTYPE #35: the header comes from the variant picked in the switcher.
+    const { header, switcher } = await drawPrototype($, { Box, Button, Text }, state, {
+      project: snap.project !== '' && <Text bold>{snap.project}</Text>,
+      refreshed: <Text dimColor>{snap.at === 0 ? 'loading…' : `refreshed ${ago(now - snap.at)} · ${snap.trigger}`}</Text>,
+      indicator: shown => indicator(Text, shown, e.surface),
+    })
     const footer = (
       <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>
         <Text dimColor>/issues opens and closes the pane</Text>
@@ -610,6 +606,7 @@ export const register: Register = (on, options) => {
         {body}
         {rule}
         {footer}
+        {switcher}
       </Box>
     )
 

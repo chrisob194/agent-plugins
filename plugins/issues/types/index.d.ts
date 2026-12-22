@@ -104,6 +104,18 @@ export type BranchState = {
   drift: Drift | null
 }
 
+// PROTOTYPE #35
+export type PrototypeState = {
+  variant: 'A' | 'B' | 'C'
+  icons: number
+  where: 'real' | 'default' | 'feature' | 'unknown'
+  // spaces on each side of an icon
+  pad: number
+  // whether a Nerd Font icon is painted two cells wide
+  wide: boolean
+  focused: string | null
+}
+
 declare module 'claude-code' {
   interface PluginState {
     issues: {
@@ -122,6 +134,7 @@ declare module 'claude-code' {
       mergeRequestFilter: MergeRequestFilter
       // null until merged or closed is opened
       pages: MergeRequestPages | null
+      prototype: PrototypeState
     }
   }
 }
