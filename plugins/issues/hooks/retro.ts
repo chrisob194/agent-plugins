@@ -6,7 +6,9 @@ export const RETRO_COMMAND = `${SKILLS}:retro`
 export const FORK_MS = 600_000
 
 // The skill's own text ends by presenting the candidates to a person; a fork has none, so this replaces that step.
-const promptOf = (cli: string) => `/${RETRO_COMMAND} The session to look back on is this conversation, up to this message. You are a copy of it, running unattended: nobody will read or answer you. Do steps 1 to 3 of the skill, then, in place of step 4, publish the candidates as one issue:
+const promptOf = (
+  cli: string,
+) => `/${RETRO_COMMAND} The session to look back on is this conversation, up to this message. You are a copy of it, running unattended: nobody will read or answer you. Do steps 1 to 3 of the skill, then, in place of step 4, publish the candidates as one issue:
 
 1. Read the repo's issue tracker doc and triage labels doc (usually docs/agents/issue-tracker.md and docs/agents/triage-labels.md). They rule the issue's language and the label strings. With no tracker doc, publish nothing.
 2. List the open issues, and view those that may already cover a candidate. Refer to an issue that covers one by its number, instead of repeating the candidate.
@@ -30,7 +32,11 @@ export const forkArgv = (fork: { sessionId: string; model: string; cli: string; 
   ...['--restricted', '--strict-mcp-config', '--plugin-dir', fork.skillsDir],
   ...['--permission-mode', 'dontAsk', '--permission-prompts', 'none', '--output-format', 'json'],
   ...['--tools', 'Bash,Read,Grep,Glob,Skill'],
-  ...['--allowedTools', ...['list', 'view', 'create'].map(verb => `Bash(${fork.cli} issue ${verb} *)`), `Skill(${SKILLS}:*)`],
+  ...[
+    '--allowedTools',
+    ...['list', 'view', 'create'].map(verb => `Bash(${fork.cli} issue ${verb} *)`),
+    `Skill(${SKILLS}:*)`,
+  ],
 ]
 
 // The transcript's file name, without its extension, is the session's id; undefined when the session keeps none.
@@ -41,7 +47,9 @@ type InstalledPlugin = { id: string; scope: string; enabled: boolean; projectPat
 // Where the copy of Matt Pocock's skills this folder uses is installed, whatever its marketplace.
 export const findSkillsDir = async (run: Run, cwd: string): Promise<string> => {
   const ran = await run(['claude', 'plugin', 'list', '--json'])
-  const copies = (JSON.parse(ran.stdout) as InstalledPlugin[]).filter(one => one.enabled && one.id.startsWith(`${SKILLS}@`))
+  const copies = (JSON.parse(ran.stdout) as InstalledPlugin[]).filter(
+    one => one.enabled && one.id.startsWith(`${SKILLS}@`),
+  )
   // the list holds every project's copy, each perhaps at its own version
   const [nearest] = copies
     .filter(({ projectPath: path }) => path !== undefined && (cwd === path || cwd.startsWith(`${path}/`)))
@@ -62,7 +70,8 @@ export const readForkEnd = (ran: Awaited<ReturnType<Run>>): ForkEnd => {
     // it broke before answering: stderr says why
   }
   const said = typeof answer.result === 'string' ? answer.result.trim() : ''
-  if (ran.exitCode !== 0 || answer.is_error) throw new Error((said || ran.stderr.trim() || `exit code ${ran.exitCode}`).slice(0, 300))
+  if (ran.exitCode !== 0 || answer.is_error)
+    throw new Error((said || ran.stderr.trim() || `exit code ${ran.exitCode}`).slice(0, 300))
   // a small model may dress the line in Markdown
   const [, verdict, rest = ''] = [...said.matchAll(/^[\s*_`]*(NO ISSUE|ISSUE):[\s*_`]*(.+)$/gm)].at(-1) ?? []
   const issue = /https?:\/\/\S+\/(?:issues|work_items)\/\d+/.exec(rest)?.[0]

@@ -35,7 +35,9 @@ A UI test loops over every surface the mod supports, listed once in a `SURFACES`
 
 ```ts
 const SURFACES = ['terminal', 'desktop'] as const
-for (const surface of SURFACES) { /* mount and assert */ }
+for (const surface of SURFACES) {
+  /* mount and assert */
+}
 ```
 
 The exception is a test whose assertions differ on each surface, such as `row chips` in `plugins/issues/tests/issues.test.tsx`. It mounts each surface by name and asserts what that surface paints.

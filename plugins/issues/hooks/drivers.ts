@@ -1,6 +1,17 @@
 import type { PluginOptions } from 'claude-code'
 
-import type { Issue, Label, MergeRequest, MergeRequestPages, ModelKey, Models, Pipeline, PipelineState, Roles, TrackerName } from '../types'
+import type {
+  Issue,
+  Label,
+  MergeRequest,
+  MergeRequestPages,
+  ModelKey,
+  Models,
+  Pipeline,
+  PipelineState,
+  Roles,
+  TrackerName,
+} from '../types'
 import { DEFAULT_MODELS, DEFAULT_RETRO_MODEL, SESSION } from './model'
 
 // A failure whose message is what the pane and the summary row show.
@@ -44,7 +55,8 @@ export type Driver = {
 }
 
 // A failure's words for the pane: a Problem's own, anything else named after the CLI.
-export const wordOf = (err: unknown, cli: string) => (err instanceof Problem ? err.message : `${cli} failed: ${String(err)}`)
+export const wordOf = (err: unknown, cli: string) =>
+  err instanceof Problem ? err.message : `${cli} failed: ${String(err)}`
 
 const settle = async <T>(cli: string, work: Promise<T>): Promise<Outcome<T>> => {
   try {
@@ -120,7 +132,8 @@ const stateOf =
   }
 
 const withHash = (color: string) => (color.startsWith('#') ? color : `#${color}`)
-const labelsOf = (list: unknown): Label[] => (list as Label[]).map(({ name, color }) => ({ name, color: withHash(color) }))
+const labelsOf = (list: unknown): Label[] =>
+  (list as Label[]).map(({ name, color }) => ({ name, color: withHash(color) }))
 
 type GitlabIssue = { iid: number; title: string; labels: string[]; updated_at: string }
 type GitlabMergeRequest = {
@@ -147,7 +160,14 @@ const fromGitlab = (list: unknown): MergeRequest[] =>
     issue: issueOfBranch(one.source_branch),
   }))
 
-type GitlabPipeline = { id: number; status: string; ref: string; web_url: string; created_at: string; updated_at: string | null }
+type GitlabPipeline = {
+  id: number
+  status: string
+  ref: string
+  web_url: string
+  created_at: string
+  updated_at: string | null
+}
 
 const gitlabState = stateOf(
   {
@@ -205,7 +225,9 @@ const gitlab: Driver = {
       settle('glab', glab(run, ['api', 'projects/:id/merge_requests?state=opened&per_page=100']).then(fromGitlab)),
       settle(
         'glab',
-        glab(run, ['api', `projects/:id/pipelines?order_by=id&sort=desc&per_page=${PIPELINE_LIMIT}`]).then(fromGitlabPipelines),
+        glab(run, ['api', `projects/:id/pipelines?order_by=id&sort=desc&per_page=${PIPELINE_LIMIT}`]).then(
+          fromGitlabPipelines,
+        ),
       ),
     ])
     const { name, default_branch } = project as { name: string; default_branch: string }
@@ -248,7 +270,9 @@ const fromGithub = (list: unknown): MergeRequest[] =>
     author: one.author?.login ?? '',
     updatedAt: one.updatedAt,
     // a reference to another repo's issue would match a local number by chance
-    issue: one.closingIssuesReferences.find(ref => ref.url.startsWith(one.url.replace(/\/pull\/\d+$/, '/issues/')))?.number ?? null,
+    issue:
+      one.closingIssuesReferences.find(ref => ref.url.startsWith(one.url.replace(/\/pull\/\d+$/, '/issues/')))
+        ?.number ?? null,
   }))
 
 type GithubRun = {
@@ -329,7 +353,10 @@ const github: Driver = {
       ),
       settle('gh', gh(run, ['pr', 'list', '--state', 'open', '--limit', '100', '--json', PR_FIELDS]).then(fromGithub)),
       // gh run list answers the newest first, of every branch
-      settle('gh', gh(run, ['run', 'list', '--limit', String(PIPELINE_LIMIT), '--json', RUN_FIELDS]).then(fromGithubRuns)),
+      settle(
+        'gh',
+        gh(run, ['run', 'list', '--limit', String(PIPELINE_LIMIT), '--json', RUN_FIELDS]).then(fromGithubRuns),
+      ),
     ])
     const { name, defaultBranchRef } = project as { name: string; defaultBranchRef: { name: string } }
     return { project: name, defaultBranch: defaultBranchRef.name, issues, mergeRequests, pipelines }
@@ -339,7 +366,18 @@ const github: Driver = {
     // shortcut: page n refetches the n-1 before it, switch to GraphQL cursors if long histories get slow
     const end = PAGE_SIZE * page
     const all = fromGithub(
-      await gh(run, ['pr', 'list', '--state', filter, '--search', SEARCH[filter], '--limit', String(end + 1), '--json', PR_FIELDS]),
+      await gh(run, [
+        'pr',
+        'list',
+        '--state',
+        filter,
+        '--search',
+        SEARCH[filter],
+        '--limit',
+        String(end + 1),
+        '--json',
+        PR_FIELDS,
+      ]),
     )
     return { items: all.slice(end - PAGE_SIZE, end), hasMore: all.length > end }
   },
@@ -375,8 +413,7 @@ const MODEL_OPTIONS: Record<ModelKey, string> = {
 // This plugin's entry in one source's pluginConfigs: installed as issues@<marketplace>, issues@inline by --plugin-dir.
 const ownOptions = (pluginConfigs: unknown): Record<string, unknown> | undefined => {
   if (typeof pluginConfigs !== 'object' || pluginConfigs === null) return undefined
-  const [, entry] =
-    Object.entries(pluginConfigs).find(([key]) => key === 'issues' || key.startsWith('issues@')) ?? []
+  const [, entry] = Object.entries(pluginConfigs).find(([key]) => key === 'issues' || key.startsWith('issues@')) ?? []
   const options = (entry as { options?: unknown } | undefined)?.options
   return typeof options === 'object' && options !== null ? (options as Record<string, unknown>) : undefined
 }

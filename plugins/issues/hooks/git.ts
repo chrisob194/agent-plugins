@@ -64,7 +64,8 @@ const heldElsewhere = async (run: Run, { defaultBranch, branch }: BranchState): 
 const blocker = async (run: Run, state: BranchState): Promise<string | undefined> => {
   const { remote, defaultBranch } = state
   const drift = await driftOf(run, remote, defaultBranch)
-  if (drift && drift.ahead > 0 && drift.behind > 0) return `${defaultBranch} has diverged from ${remote}/${defaultBranch}`
+  if (drift && drift.ahead > 0 && drift.behind > 0)
+    return `${defaultBranch} has diverged from ${remote}/${defaultBranch}`
   return heldElsewhere(run, state)
 }
 
@@ -81,7 +82,9 @@ export const pull = async (run: Run, defaultBranch: string): Promise<string> => 
     state.branch === defaultBranch
       ? await git(run, 'merge', '--ff-only', `${remote}/${defaultBranch}`)
       : await git(run, 'fetch', remote, `${defaultBranch}:${defaultBranch}`)
-  return ran.exitCode === 0 ? `Pulled ${defaultBranch} from ${remote}.` : `Pulling ${defaultBranch} failed: ${said(ran)}`
+  return ran.exitCode === 0
+    ? `Pulled ${defaultBranch} from ${remote}.`
+    : `Pulling ${defaultBranch} failed: ${said(ran)}`
 }
 
 // Only a git switch, never fetching, pulling or stashing; answers the toast.
@@ -144,6 +147,7 @@ export const describe = (state: BranchState, glyph: string): Piece[] => {
     { text: `${glyph} ${state.branch}`, tone: flags === '' && drift === '' ? 'clean' : 'branch' },
   ]
   if (flags !== '') pieces.push({ text: ` [${flags}]`, tone: state.dirty || (isDefault && diverged) ? 'bad' : 'warn' })
-  if (!isDefault && drift !== '') pieces.push({ text: ` · ${state.defaultBranch} ${drift}`, tone: diverged ? 'bad' : 'warn' })
+  if (!isDefault && drift !== '')
+    pieces.push({ text: ` · ${state.defaultBranch} ${drift}`, tone: diverged ? 'bad' : 'warn' })
   return pieces
 }

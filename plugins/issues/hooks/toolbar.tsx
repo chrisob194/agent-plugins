@@ -78,7 +78,9 @@ export async function drawToolbar(
       flexShrink={0}
       backgroundColor={TOOLTIP_BG}
       // the engine refuses a hover display on a Box already shown
-      {...(hoverOf === undefined ? {} : { display: 'none' as const, hover: { scope: hoverOf, display: 'flex' as const } })}
+      {...(hoverOf === undefined
+        ? {}
+        : { display: 'none' as const, hover: { scope: hoverOf, display: 'flex' as const } })}
     >
       <Text color={TOOLTIP_INK} wrap="clip">{` ${name.padEnd(held?.name.length ?? 0)} `}</Text>
     </Box>

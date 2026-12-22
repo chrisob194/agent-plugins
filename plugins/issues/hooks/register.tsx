@@ -1,5 +1,14 @@
 import { atom, read, update } from 'claude-code'
-import type { ElementTable, EngineInterface, PluginOptions, Register, RenderChildren, SessionLoadInput, SettingsSource, Timer } from 'claude-code'
+import type {
+  ElementTable,
+  EngineInterface,
+  PluginOptions,
+  Register,
+  RenderChildren,
+  SessionLoadInput,
+  SettingsSource,
+  Timer,
+} from 'claude-code'
 
 import type {
   BranchState,
@@ -42,11 +51,12 @@ const TONES: Record<Tone, string | undefined> = {
 // The labels the summary row counts, in its order.
 const triageOf = (roles: Roles) => [roles.needsTriage, roles.readyForAgent, roles.readyForHuman]
 // The next skill for an issue, from the first of its labels found here.
-const actionsOf = (roles: Roles) => [
-  { label: roles.needsTriage, button: 'Triage', command: 'mattpocock-skills:triage', modelKey: 'triage' },
-  { label: roles.readyForAgent, button: 'Implement', command: 'mattpocock-skills:implement', modelKey: 'implement' },
-  { label: roles.wayfinderMap, button: 'Wayfind', command: 'mattpocock-skills:wayfinder', modelKey: 'wayfind' },
-] as const
+const actionsOf = (roles: Roles) =>
+  [
+    { label: roles.needsTriage, button: 'Triage', command: 'mattpocock-skills:triage', modelKey: 'triage' },
+    { label: roles.readyForAgent, button: 'Implement', command: 'mattpocock-skills:implement', modelKey: 'implement' },
+    { label: roles.wayfinderMap, button: 'Wayfind', command: 'mattpocock-skills:wayfinder', modelKey: 'wayfind' },
+  ] as const
 type CardAction = ReturnType<typeof actionsOf>[number]
 // Matt Pocock's skills, which this plugin's new-issue leans on.
 const SKILLS_PREFIX = `${SKILLS}:`
@@ -59,8 +69,22 @@ const WORDS: Record<
   TrackerName,
   { title: string; noun: string; sigil: string; pipelines: string; pipelineNoun: string; pipelineSigil: string }
 > = {
-  github: { title: 'Pull requests', noun: 'pull requests', sigil: '#', pipelines: 'Actions', pipelineNoun: 'action runs', pipelineSigil: '' },
-  gitlab: { title: 'Merge requests', noun: 'merge requests', sigil: '!', pipelines: 'Pipelines', pipelineNoun: 'pipelines', pipelineSigil: '#' },
+  github: {
+    title: 'Pull requests',
+    noun: 'pull requests',
+    sigil: '#',
+    pipelines: 'Actions',
+    pipelineNoun: 'action runs',
+    pipelineSigil: '',
+  },
+  gitlab: {
+    title: 'Merge requests',
+    noun: 'merge requests',
+    sigil: '!',
+    pipelines: 'Pipelines',
+    pipelineNoun: 'pipelines',
+    pipelineSigil: '#',
+  },
 }
 const BLUE = '#82aaff'
 const LIGHT_GREY = '#a0a0a0'
@@ -219,7 +243,9 @@ const finishFork = async ($: EngineInterface, sessionId: string, model: string) 
     const run = runIn($)
     const { cli } = await driverOf($)
     const skillsDir = await findSkillsDir(run, await $.session.cwd())
-    const end = readForkEnd(await $.process.run(forkArgv({ sessionId, model, cli, skillsDir }), { timeoutMs: FORK_MS, stdin: '' }))
+    const end = readForkEnd(
+      await $.process.run(forkArgv({ sessionId, model, cli, skillsDir }), { timeoutMs: FORK_MS, stdin: '' }),
+    )
     if ('reason' in end) {
       await $.ui.toast(`Retro published no issue: ${end.reason}`, FORK_TOAST)
       return
@@ -334,7 +360,15 @@ const fetchOnce = async ($: EngineInterface, trigger: string) => {
     }
   } catch (err) {
     // The last good lists stay as the baseline for "new", but the pane shows the error.
-    await update($, snapshot, prev => ({ ...prev, at, trigger, error: wordOf(err, driver.cli), roles, models, retroModel }))
+    await update($, snapshot, prev => ({
+      ...prev,
+      at,
+      trigger,
+      error: wordOf(err, driver.cli),
+      roles,
+      models,
+      retroModel,
+    }))
   }
   // a failed fetch keeps the last known default branch
   await rereadBranch($)
@@ -389,7 +423,11 @@ const ink = (hex: string) => {
 const lighter = (hex: string) =>
   '#' +
   [1, 3, 5]
-    .map(i => Math.round((parseInt(hex.slice(i, i + 2), 16) + 255) / 2).toString(16).padStart(2, '0'))
+    .map(i =>
+      Math.round((parseInt(hex.slice(i, i + 2), 16) + 255) / 2)
+        .toString(16)
+        .padStart(2, '0'),
+    )
     .join('')
 
 const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? '' : 's'} ago`
@@ -711,7 +749,12 @@ export const register: Register = (on, options) => {
       const suffix = count === undefined ? '' : ` ${count}`
       const cut = name.lastIndexOf('::')
       const parts: [string, string][] =
-        cut < 0 ? [[name + suffix, color]] : [[name.slice(0, cut), color], [name.slice(cut + 2) + suffix, lighter(color)]]
+        cut < 0
+          ? [[name + suffix, color]]
+          : [
+              [name.slice(0, cut), color],
+              [name.slice(cut + 2) + suffix, lighter(color)],
+            ]
       return (
         <Text>
           {isTerminal && <Text color={color}>▐</Text>}
@@ -748,7 +791,12 @@ export const register: Register = (on, options) => {
       </Box>
     )
     // One row for every Action that clears, so a card's and the toolbar's ask in the same words.
-    const confirmRow = (target: ConfirmTarget, button: string, modelKey: ModelKey, run: (model: string) => Promise<void>) => {
+    const confirmRow = (
+      target: ConfirmTarget,
+      button: string,
+      modelKey: ModelKey,
+      run: (model: string) => Promise<void>,
+    ) => {
       const { isOffered, ...preselected } = snap.models
       const model = isOffered ? (picked ?? preselected[modelKey]) : SESSION
       return askRow(target, [
@@ -785,9 +833,7 @@ export const register: Register = (on, options) => {
       <Box flexDirection="column">
         <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>
           {snap.project !== '' && <Text bold>{snap.project}</Text>}
-          <Text dimColor>
-            {snap.at === 0 ? 'loading…' : `refreshed ${ago(now - snap.at)} · ${snap.trigger}`}
-          </Text>
+          <Text dimColor>{snap.at === 0 ? 'loading…' : `refreshed ${ago(now - snap.at)} · ${snap.trigger}`}</Text>
         </Box>
         {state && indicator(Text, state, e.surface)}
         {toolbar}
@@ -833,8 +879,11 @@ export const register: Register = (on, options) => {
     const pipelinesLabel = tabLabel(words.pipelines, snap.pipelinesError, active === 0 ? '' : `● ${active}`)
     const tabs = (
       <Box flexWrap="wrap" columnGap={1}>
-        {choice('tab:issues', tabLabel('Issues', snap.issuesError, countOf(snap.issues)), selectedTab === 'issues', () =>
-          update($, tab, () => 'issues'),
+        {choice(
+          'tab:issues',
+          tabLabel('Issues', snap.issuesError, countOf(snap.issues)),
+          selectedTab === 'issues',
+          () => update($, tab, () => 'issues'),
         )}
         <Text dimColor>·</Text>
         {choice(
@@ -938,7 +987,9 @@ export const register: Register = (on, options) => {
         ) : pipelines === null ? (
           <Text dimColor>{`Loading ${words.pipelineNoun}…`}</Text>
         ) : (
-          list(pipelines.length === 0 ? <Text dimColor>{`No ${words.pipelineNoun}.`}</Text> : pipelines.map(pipelineCard))
+          list(
+            pipelines.length === 0 ? <Text dimColor>{`No ${words.pipelineNoun}.`}</Text> : pipelines.map(pipelineCard),
+          )
         ),
       )
     }
@@ -977,7 +1028,10 @@ export const register: Register = (on, options) => {
               {(own === null || own.isLoading) && <Text dimColor>{`Loading ${mrFilter} ${words.noun}…`}</Text>}
               {own !== null && own.error !== null && <Text color="error">{own.error}</Text>}
               {own !== null && own.hasMore && !own.isLoading && (
-                <Button key="more" onPress={() => loadPage($, own.filter, Math.floor(own.items.length / PAGE_SIZE) + 1)}>
+                <Button
+                  key="more"
+                  onPress={() => loadPage($, own.filter, Math.floor(own.items.length / PAGE_SIZE) + 1)}
+                >
                   <Text>Show more</Text>
                 </Button>
               )}
@@ -994,8 +1048,7 @@ export const register: Register = (on, options) => {
     const open = snap.mergeRequests ?? []
     const actions = actionsOf(snap.roles)
     const counts = new Map<string, number>()
-    for (const one of issues)
-      for (const name of one.labels) counts.set(name, (counts.get(name) ?? 0) + 1)
+    for (const one of issues) for (const name of one.labels) counts.set(name, (counts.get(name) ?? 0) + 1)
     if (selected !== null && !counts.has(selected)) counts.set(selected, 0)
     const filters = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     const shown = selected === null ? issues : issues.filter(one => one.labels.includes(selected))
@@ -1041,7 +1094,9 @@ export const register: Register = (on, options) => {
           <Box gap={1}>
             <Text color={AMBER} bold>{`#${one.number}`}</Text>
             <Box flexGrow={1} flexShrink={1}>
-              <Text bold wrap="wrap">{one.title}</Text>
+              <Text bold wrap="wrap">
+                {one.title}
+              </Text>
             </Box>
             {linked && (
               <Box flexShrink={0}>
