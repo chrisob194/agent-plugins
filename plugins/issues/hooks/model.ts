@@ -5,7 +5,14 @@ import type { Models } from '../types'
 // The picker's value that runs no /model.
 export const SESSION = 'session'
 export const CHOICES = ['opus', 'sonnet', 'haiku', SESSION]
-export const DEFAULT_MODELS: Models = { isOffered: true, default: 'opus', triage: 'opus', implement: 'opus', wayfind: 'opus', newIssue: 'opus' }
+export const DEFAULT_MODELS: Models = {
+  isOffered: true,
+  default: 'opus',
+  triage: 'opus',
+  implement: 'opus',
+  wayfind: 'opus',
+  newIssue: 'opus',
+}
 // Where a forked retro runs unless the options say otherwise: it only reads, so a cheap model does.
 export const DEFAULT_RETRO_MODEL = 'haiku'
 

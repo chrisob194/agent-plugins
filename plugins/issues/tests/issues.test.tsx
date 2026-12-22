@@ -149,8 +149,16 @@ const asGithubPr = (one: MrFixture) => ({
   author: { id: 'U_1', is_bot: false, login: one.author, name: '' },
   updatedAt: new Date(NOW - one.age).toISOString(),
   closingIssuesReferences: [
-    ...one.closesElsewhere.map(number => ({ id: `X_${number}`, number, url: `https://github.com/team/other/issues/${number}` })),
-    ...one.closes.map(number => ({ id: `I_${number}`, number, url: `https://github.com/team/my-project/issues/${number}` })),
+    ...one.closesElsewhere.map(number => ({
+      id: `X_${number}`,
+      number,
+      url: `https://github.com/team/other/issues/${number}`,
+    })),
+    ...one.closes.map(number => ({
+      id: `I_${number}`,
+      number,
+      url: `https://github.com/team/my-project/issues/${number}`,
+    })),
   ],
 })
 const asGitlabMr = (one: MrFixture) => ({
@@ -165,7 +173,9 @@ const asGitlabMr = (one: MrFixture) => ({
 })
 // n merge requests in one state, newest first.
 const history = (state: MergeRequestFilter, n: number, from: number) =>
-  Array.from({ length: n }, (_, i) => mr(from + i, `${state} change ${from + i}`, `topic-${from + i}`, { state, age: (i + 1) * DAY }))
+  Array.from({ length: n }, (_, i) =>
+    mr(from + i, `${state} change ${from + i}`, `topic-${from + i}`, { state, age: (i + 1) * DAY }),
+  )
 
 // A pipeline as each tracker words its state: GitLab's status, GitHub's status and conclusion.
 type PipelineFixture = {
@@ -177,7 +187,13 @@ type PipelineFixture = {
   workflow: string
   commit: string
 }
-const pipeline = (id: number, branch: string, gitlab: string, github: [string, string], age: number): PipelineFixture => ({
+const pipeline = (
+  id: number,
+  branch: string,
+  gitlab: string,
+  github: [string, string],
+  age: number,
+): PipelineFixture => ({
   id,
   branch,
   age,
@@ -316,7 +332,13 @@ type World = {
 }
 
 const ok = (body: unknown) => ({
-  value: { exitCode: 0, stdout: typeof body === 'string' ? body : JSON.stringify(body), stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+  value: {
+    exitCode: 0,
+    stdout: typeof body === 'string' ? body : JSON.stringify(body),
+    stderr: '',
+    isStdoutTruncated: false,
+    isStderrTruncated: false,
+  },
 })
 const failed = (stderr: string, exitCode = 1) => ({
   value: { exitCode, stdout: '', stderr, isStdoutTruncated: false, isStderrTruncated: false },
@@ -386,7 +408,10 @@ const mergeRequestsAnswer = (world: World, cli: string, argv: string[]) => {
     // gh's closed holds the merged ones too, unless the search says is:unmerged
     const states = state === 'closed' && !search.includes('is:unmerged') ? ['closed', 'merged'] : [state]
     const limit = Number(flag('--limit'))
-    return world.mergeRequests.filter(one => states.includes(one.state)).slice(0, limit).map(asGithubPr)
+    return world.mergeRequests
+      .filter(one => states.includes(one.state))
+      .slice(0, limit)
+      .map(asGithubPr)
   }
   const query = new URLSearchParams(String(argv[2]).split('?')[1])
   const state = query.get('state') === 'opened' ? 'open' : query.get('state')
@@ -532,7 +557,16 @@ const SKILLS = ['mattpocock-skills:triage', 'mattpocock-skills:implement', 'matt
 const newWorld = (tracker: Tracker = 'gitlab'): World => ({
   remote: REMOTE[tracker],
   defaultBranch: 'main',
-  git: { repo: true, branch: 'main', dirty: false, untracked: false, ahead: 0, behind: 0, unfetched: 0, elsewhere: false },
+  git: {
+    repo: true,
+    branch: 'main',
+    dirty: false,
+    untracked: false,
+    ahead: 0,
+    behind: 0,
+    unfetched: 0,
+    elsewhere: false,
+  },
   gitCalls: [],
   log: [],
   pluginConfigs: {},
@@ -565,16 +599,16 @@ for (const tracker of TRACKERS)
     await setup($, on, newWorld(tracker))
     for (const surface of SURFACES) {
       const ui = await $.ui.mount({ ...PANE, surface })
-      expect((await ui.find({ type: 'Text', text: /^my-project$/ }))).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /^my-project$/ })).toBeDefined()
       const number = await ui.find({ type: 'Text', text: '#40' })
       expect(number?.props.color).toBe(AMBER)
       expect(number?.props.bold).toBe(true)
       const title = await ui.find({ type: 'Text', text: 'Crash when the config file is empty' })
       expect(title?.props.bold).toBe(true)
-      expect((await ui.find({ type: 'Text', text: chipText(surface, 'ready-for-agent') }))).toBeDefined()
-      expect((await ui.find({ type: 'Text', text: /^2d$/ }))).toBeDefined()
-      expect((await ui.find({ type: 'Text', text: /^8d$/ }))).toBeDefined()
-      expect((await ui.find({ type: 'Text', text: /^new$/ }))).toBeUndefined()
+      expect(await ui.find({ type: 'Text', text: chipText(surface, 'ready-for-agent') })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /^2d$/ })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /^8d$/ })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /^new$/ })).toBeUndefined()
       const cards = (await ui.findAll({ type: 'Box' })).filter(
         box => box.props.borderStyle === 'round' && box.props.borderColor === GREY,
       )
@@ -597,7 +631,17 @@ for (const tracker of TRACKERS)
 test('github: issues come from gh issue list (no pull requests), never gh api', async ($, on) => {
   const world = newWorld('github')
   await setup($, on, world)
-  expect(world.calls).toContainEqual(['gh', 'issue', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title,labels,updatedAt'])
+  expect(world.calls).toContainEqual([
+    'gh',
+    'issue',
+    'list',
+    '--state',
+    'open',
+    '--limit',
+    '100',
+    '--json',
+    'number,title,labels,updatedAt',
+  ])
   expect(world.calls).toContainEqual(['gh', 'label', 'list', '--limit', '100', '--json', 'name,color'])
   expect(world.calls).toContainEqual(['gh', 'repo', 'view', '--json', 'name,defaultBranchRef'])
   expect(world.calls.filter(argv => argv[1] === 'api')).toEqual([])
@@ -636,11 +680,15 @@ test('an explicit tracker in the merged settings wins over the remote', async ($
   expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab', 'glab'])
 })
 
-test('the tracker option given at load applies when the settings hold none', { options: { tracker: 'github' } }, async ($, on) => {
-  const world = newWorld('gitlab')
-  await setup($, on, world)
-  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh', 'gh', 'gh'])
-})
+test(
+  'the tracker option given at load applies when the settings hold none',
+  { options: { tracker: 'github' } },
+  async ($, on) => {
+    const world = newWorld('gitlab')
+    await setup($, on, world)
+    expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh', 'gh', 'gh'])
+  },
+)
 
 test('a settings change mid-session applies at the next refresh', async ($, on) => {
   const world = newWorld('github')
@@ -654,18 +702,22 @@ test('a settings change mid-session applies at the next refresh', async ($, on) 
   expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab', 'glab'])
 })
 
-test('an option removed from the settings mid-session falls back to its default, not the load-time value', { options: { tracker: 'gitlab' } }, async ($, on) => {
-  const world = newWorld('github')
-  world.pluginConfigs = withOptions({ tracker: 'gitlab' })
-  const { clock } = await setup($, on, world)
-  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab', 'glab'])
-  world.pluginConfigs = withOptions({})
-  world.calls = []
-  await clock.advance(61_000)
-  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
-  await clock.settle()
-  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh', 'gh', 'gh'])
-})
+test(
+  'an option removed from the settings mid-session falls back to its default, not the load-time value',
+  { options: { tracker: 'gitlab' } },
+  async ($, on) => {
+    const world = newWorld('github')
+    world.pluginConfigs = withOptions({ tracker: 'gitlab' })
+    const { clock } = await setup($, on, world)
+    expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab', 'glab'])
+    world.pluginConfigs = withOptions({})
+    world.calls = []
+    await clock.advance(61_000)
+    await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
+    await clock.settle()
+    expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh', 'gh', 'gh'])
+  },
+)
 
 test('settings.local.json wins over settings.json, which wins over the user settings, option by option', async ($, on) => {
   const world = newWorld('github')
@@ -679,7 +731,11 @@ test('settings.local.json wins over settings.json, which wins over the user sett
   expect(world.calls[0]?.[0]).toBe('gh')
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    for (const [number, model] of [[40, 'session'], [35, 'sonnet'], [50, 'haiku']] as const) {
+    for (const [number, model] of [
+      [40, 'session'],
+      [35, 'sonnet'],
+      [50, 'haiku'],
+    ] as const) {
       await ui.press({ key: `action:${number}` })
       expect((await picker(ui))?.props.value).toBe(model)
       await ui.press({ key: `cancel:${number}` })
@@ -690,7 +746,10 @@ test('settings.local.json wins over settings.json, which wins over the user sett
 
 test('a --plugin-dir key (issues@inline) is read too', async ($, on) => {
   const world = newWorld('github')
-  world.pluginConfigs = { 'other@agent-plugins': { options: { tracker: 'github' } }, 'issues@inline': { options: { tracker: 'gitlab' } } }
+  world.pluginConfigs = {
+    'other@agent-plugins': { options: { tracker: 'github' } },
+    'issues@inline': { options: { tracker: 'gitlab' } },
+  }
   await setup($, on, world)
   expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab', 'glab'])
 })
@@ -802,7 +861,10 @@ test('filter chips count per label, filter the rows, and say when none match', a
   await clock.settle()
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await ui.find({ type: 'Text', text: 'No open issues with this label.' }), 'No open issues with this label.').toBeDefined()
+    expect(
+      await ui.find({ type: 'Text', text: 'No open issues with this label.' }),
+      'No open issues with this label.',
+    ).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^ bug 0 $/ }), ' bug 0 ').toBeDefined()
     await ui.unmount()
   }
@@ -906,9 +968,7 @@ for (const tracker of TRACKERS)
           isInterrupted: false,
         },
       })
-      expect(
-        await row.find({ type: 'Text', text: `⎿ issues: pane refreshed (${cli} command detected)` }),
-      ).toBeDefined()
+      expect(await row.find({ type: 'Text', text: `⎿ issues: pane refreshed (${cli} command detected)` })).toBeDefined()
       await row.unmount()
     }
   })
@@ -929,7 +989,16 @@ const RECOGNIZED = {
       'gh run watch 123',
       'gh api repos/team/my-project/actions/runs',
     ],
-    no: ['glab issue list', 'glab mr list', 'glab ci status', 'gh repo view', 'gh api repos/team/my-project/commits', 'echo high issue', 'git status', 'echo git pushed'],
+    no: [
+      'glab issue list',
+      'glab mr list',
+      'glab ci status',
+      'gh repo view',
+      'gh api repos/team/my-project/commits',
+      'echo high issue',
+      'git status',
+      'echo git pushed',
+    ],
   },
   gitlab: {
     yes: [
@@ -945,7 +1014,14 @@ const RECOGNIZED = {
       'glab pipeline list',
       'glab api projects/:id/pipelines/3/jobs',
     ],
-    no: ['gh issue list', 'gh pr list', 'gh run list', 'glab repo view', 'glab api projects/:id/repository/commits', 'git commit -m push'],
+    no: [
+      'gh issue list',
+      'gh pr list',
+      'gh run list',
+      'glab repo view',
+      'glab api projects/:id/repository/commits',
+      'git commit -m push',
+    ],
   },
 }
 
@@ -1000,33 +1076,37 @@ test('a refused session swap triggers no refresh', async ($, on) => {
 })
 
 // shortcut: the kit cannot mint a session.load { id }, so the swap's restart runs via session.start; revisit when it can
-test('restarting the checks leaves one timer: one timed fetch per interval', { options: { refreshMinutes: 2 } }, async ($, on) => {
-  const world = newWorld()
-  const { clock } = await setup($, on, world)
-  await clock.advance(60_000)
-  for (let i = 0; i < 3; i++) {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+test(
+  'restarting the checks leaves one timer: one timed fetch per interval',
+  { options: { refreshMinutes: 2 } },
+  async ($, on) => {
+    const world = newWorld()
+    const { clock } = await setup($, on, world)
+    await clock.advance(60_000)
+    for (let i = 0; i < 3; i++) {
+      await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+      await clock.settle()
+    }
+    const before = world.issueCalls
+    for (const surface of SURFACES) {
+      const pane = await $.ui.mount({ ...PANE, surface })
+      expect(await pane.find({ type: 'Text', text: /next check in 2 min/ })).toBeDefined()
+      expect(await pane.find({ type: 'Text', text: /Loading open issues/ })).toBeUndefined()
+      expect(await leaf(pane, '#40')).toBeDefined()
+      await pane.unmount()
+      const band = await $.ui.mount({ ...BAND, surface })
+      expect(await band.find({ type: 'Text', text: exactly('3 open') })).toBeDefined()
+      await band.unmount()
+    }
+    // the timed check runs when the footer said, once, and not at the first timer's tick
+    await clock.advance(2 * 60_000 - 1)
     await clock.settle()
-  }
-  const before = world.issueCalls
-  for (const surface of SURFACES) {
-    const pane = await $.ui.mount({ ...PANE, surface })
-    expect(await pane.find({ type: 'Text', text: /next check in 2 min/ })).toBeDefined()
-    expect(await pane.find({ type: 'Text', text: /Loading open issues/ })).toBeUndefined()
-    expect(await leaf(pane, '#40')).toBeDefined()
-    await pane.unmount()
-    const band = await $.ui.mount({ ...BAND, surface })
-    expect(await band.find({ type: 'Text', text: exactly('3 open') })).toBeDefined()
-    await band.unmount()
-  }
-  // the timed check runs when the footer said, once, and not at the first timer's tick
-  await clock.advance(2 * 60_000 - 1)
-  await clock.settle()
-  expect(world.issueCalls).toBe(before)
-  await clock.advance(1)
-  await clock.settle()
-  expect(world.issueCalls).toBe(before + 1)
-})
+    expect(world.issueCalls).toBe(before)
+    await clock.advance(1)
+    await clock.settle()
+    expect(world.issueCalls).toBe(before + 1)
+  },
+)
 
 const ERRORS: readonly (readonly [Tracker, string, string])[] = [
   ['gitlab', 'missing', 'glab is not installed (or not on PATH).'],
@@ -1036,8 +1116,16 @@ const ERRORS: readonly (readonly [Tracker, string, string])[] = [
     'Unable to expand placeholder in path: none of the git remotes configured for this repository point to a known GitLab host. Please use `glab auth login` to authenticate.',
     'No GitLab remote in this folder.',
   ],
-  ['gitlab', 'GET https://gitlab.com/api/v4/projects/1: 401 {message: 401 Unauthorized}', 'glab is not logged in: run glab auth login.'],
-  ['gitlab', 'GET https://gitlab.com/api/v4/projects/1/issues: 500 Internal Server Error', 'GitLab API error: GET https://gitlab.com/api/v4/projects/1/issues: 500 Internal Server Error'],
+  [
+    'gitlab',
+    'GET https://gitlab.com/api/v4/projects/1: 401 {message: 401 Unauthorized}',
+    'glab is not logged in: run glab auth login.',
+  ],
+  [
+    'gitlab',
+    'GET https://gitlab.com/api/v4/projects/1/issues: 500 Internal Server Error',
+    'GitLab API error: GET https://gitlab.com/api/v4/projects/1/issues: 500 Internal Server Error',
+  ],
   ['github', 'missing', 'gh is not installed (or not on PATH).'],
   ['github', 'timeout', 'GitHub API error: gh did not answer in time.'],
   [
@@ -1052,7 +1140,11 @@ const ERRORS: readonly (readonly [Tracker, string, string])[] = [
     'gh is not logged in: run gh auth login.',
   ],
   ['github', 'HTTP 401: Bad credentials (https://api.github.com/graphql)', 'gh is not logged in: run gh auth login.'],
-  ['github', "GraphQL: Could not resolve to a Repository with the name 'team/my-project'. (repository)", "GitHub API error: GraphQL: Could not resolve to a Repository with the name 'team/my-project'. (repository)"],
+  [
+    'github',
+    "GraphQL: Could not resolve to a Repository with the name 'team/my-project'. (repository)",
+    "GitHub API error: GraphQL: Could not resolve to a Repository with the name 'team/my-project'. (repository)",
+  ],
 ]
 
 for (const [tracker, failure, message] of ERRORS) {
@@ -1115,7 +1207,7 @@ test('a card gets the action button of its first label that has one; others get 
   }
 })
 
-test('no action button when the first actionable label\'s skill is not among the commands', async ($, on) => {
+test("no action button when the first actionable label's skill is not among the commands", async ($, on) => {
   const world = newWorld()
   world.issues = [...ISSUES, issue(50, 'Map the export rewrite', ['wayfinder:map', 'needs-triage'], DAY)]
   world.commands = ['mattpocock-skills:triage']
@@ -1195,7 +1287,10 @@ for (const tracker of TRACKERS)
     for (const surface of SURFACES)
       for (const mount of [PANE, BAND]) {
         const ui = await $.ui.mount({ ...mount, surface })
-        expect(await ui.find({ type: 'Text', text: exactly(onBranch(surface, 'trunk')) }), `${mount.component} ${surface}`).toBeDefined()
+        expect(
+          await ui.find({ type: 'Text', text: exactly(onBranch(surface, 'trunk')) }),
+          `${mount.component} ${surface}`,
+        ).toBeDefined()
         await ui.unmount()
       }
   })
@@ -1206,7 +1301,11 @@ const INDICATOR: readonly (readonly [string, Partial<Git>, string])[] = [
   ['on the default branch and ahead', { ahead: 2 }, 'main [⇡2]'],
   ['on the default branch, diverged', { ahead: 1, behind: 2 }, 'main [⇕⇡1⇣2]'],
   ['on the default branch with tracked changes, behind', { dirty: true, behind: 3 }, 'main [!⇣3]'],
-  ['on another branch with tracked changes, default behind', { branch: 'feat/x', dirty: true, behind: 3 }, 'feat/x [!] · main ⇣3'],
+  [
+    'on another branch with tracked changes, default behind',
+    { branch: 'feat/x', dirty: true, behind: 3 },
+    'feat/x [!] · main ⇣3',
+  ],
   ['on another branch, all clean', { branch: 'feat/x' }, 'feat/x'],
   ['with untracked files only (shown as clean)', { untracked: true }, 'main'],
 ]
@@ -1219,7 +1318,10 @@ for (const [name, git, shown] of INDICATOR)
     for (const surface of SURFACES)
       for (const mount of [PANE, BAND]) {
         const ui = await $.ui.mount({ ...mount, surface })
-        expect(await ui.find({ type: 'Text', text: exactly(onBranch(surface, shown)) }), `${mount.component} ${surface}`).toBeDefined()
+        expect(
+          await ui.find({ type: 'Text', text: exactly(onBranch(surface, shown)) }),
+          `${mount.component} ${surface}`,
+        ).toBeDefined()
         await ui.unmount()
       }
   })
@@ -1256,7 +1358,9 @@ for (const [name, change] of [
       for (const mount of [PANE, BAND]) {
         const ui = await $.ui.mount({ ...mount, surface })
         expect(await ui.find({ type: 'Text', text: /^on / }), `${mount.component} ${surface}`).toBeUndefined()
-        expect((await ui.findAll({ type: 'Button', text: TOOL_ICON })).map(one => one.key)).toEqual(mount === PANE ? ['toolbar:refresh', 'toolbar:new-issue'] : [])
+        expect((await ui.findAll({ type: 'Button', text: TOOL_ICON })).map(one => one.key)).toEqual(
+          mount === PANE ? ['toolbar:refresh', 'toolbar:new-issue'] : [],
+        )
         await ui.unmount()
       }
   })
@@ -1320,24 +1424,28 @@ const startOver = async ($: Parameters<TestBody>[0], kit: Kit, world: World, git
   world.log = []
 }
 
-test('refreshes never fetch: session start, timed, on prompt, after an issue command', { options: { refreshMinutes: 2 } }, async ($, on) => {
-  const world = newWorld()
-  world.git.unfetched = 4
-  const { clock } = await setup($, on, world)
-  await clock.advance(2 * 60_000)
-  await clock.settle()
-  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
-  await $.tool.call({ tool: 'Bash', command: 'glab issue list' })
-  await clock.settle()
-  expect(world.issueCalls).toBeGreaterThan(2)
-  expect(world.gitCalls.length).toBeGreaterThan(0)
-  expect(fetches(world)).toEqual([])
-  for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await ui.find({ type: 'Text', text: exactly(onBranch(surface, 'main')) })).toBeDefined()
-    await ui.unmount()
-  }
-})
+test(
+  'refreshes never fetch: session start, timed, on prompt, after an issue command',
+  { options: { refreshMinutes: 2 } },
+  async ($, on) => {
+    const world = newWorld()
+    world.git.unfetched = 4
+    const { clock } = await setup($, on, world)
+    await clock.advance(2 * 60_000)
+    await clock.settle()
+    await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
+    await $.tool.call({ tool: 'Bash', command: 'glab issue list' })
+    await clock.settle()
+    expect(world.issueCalls).toBeGreaterThan(2)
+    expect(world.gitCalls.length).toBeGreaterThan(0)
+    expect(fetches(world)).toEqual([])
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...PANE, surface })
+      expect(await ui.find({ type: 'Text', text: exactly(onBranch(surface, 'main')) })).toBeDefined()
+      await ui.unmount()
+    }
+  },
+)
 
 test('Pull on the default branch fetches and fast-forwards it', async ($, on) => {
   const world = newWorld()
@@ -1392,7 +1500,9 @@ for (const [name, git, toast] of PULL_REFUSED)
       await ui.press({ key: 'toolbar:pull' })
       await kit.clock.settle()
       expect(kit.toasts).toEqual([toast])
-      expect(world.gitCalls.filter(args => args[0] === 'merge' || (args.length === 3 && args[0] === 'fetch'))).toEqual([])
+      expect(world.gitCalls.filter(args => args[0] === 'merge' || (args.length === 3 && args[0] === 'fetch'))).toEqual(
+        [],
+      )
       await ui.unmount()
     }
   })
@@ -1443,7 +1553,11 @@ const ACTION_REFUSED: readonly (readonly [string, Partial<Git>, string])[] = [
   ],
   [
     'an untracked file in the way of the switch',
-    { branch: 'feat/x', switchFails: 'error: The following untracked working tree files would be overwritten by checkout:\n\tnotes.md\nPlease move or remove them before you switch branches.\nAborting' },
+    {
+      branch: 'feat/x',
+      switchFails:
+        'error: The following untracked working tree files would be overwritten by checkout:\n\tnotes.md\nPlease move or remove them before you switch branches.\nAborting',
+    },
     'git switch main failed: error: The following untracked working tree files would be overwritten by checkout: notes.md Please move or remove them before you switch branches. Aborting. /implement #40 not run.',
   ],
 ]
@@ -1488,7 +1602,9 @@ for (const tracker of TRACKERS)
       expect(await ui.find({ type: 'Text', text: exactly('my-project') })).toBeDefined()
       expect(await ui.find({ type: 'Text', text: /Issues ·/ })).toBeUndefined()
       expect((await ui.find({ type: 'Text', text: exactly(' Issues 3 ') }))?.props.inverse).toBe(true)
-      expect((await ui.find({ type: 'Text', text: exactly(`${MR_WORDS[tracker].title} 3`) }))?.props.dimColor).toBe(true)
+      expect((await ui.find({ type: 'Text', text: exactly(`${MR_WORDS[tracker].title} 3`) }))?.props.dimColor).toBe(
+        true,
+      )
       await ui.unmount()
     }
   })
@@ -1500,7 +1616,17 @@ for (const tracker of TRACKERS)
     expect(world.calls).toHaveLength(4 + 1)
     expect(world.mergeRequestCalls).toEqual([
       tracker === 'github'
-        ? ['gh', 'pr', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title,url,isDraft,mergeable,headRefName,author,updatedAt,closingIssuesReferences']
+        ? [
+            'gh',
+            'pr',
+            'list',
+            '--state',
+            'open',
+            '--limit',
+            '100',
+            '--json',
+            'number,title,url,isDraft,mergeable,headRefName,author,updatedAt,closingIssuesReferences',
+          ]
         : ['glab', 'api', 'projects/:id/merge_requests?state=opened&per_page=100'],
     ])
   })
@@ -1579,7 +1705,9 @@ for (const tracker of TRACKERS)
       await ui.press({ key: 'more' })
       await clock.settle()
       links = await ui.findAll({ type: 'Link' })
-      expect(links.map(one => shown(one)?.split(' ')[1])).toEqual(history('merged', 45, 100).map(one => `${sigil}${one.number}`))
+      expect(links.map(one => shown(one)?.split(' ')[1])).toEqual(
+        history('merged', 45, 100).map(one => `${sigil}${one.number}`),
+      )
       expect(await ui.find({ type: 'Button', key: 'more' })).toBeUndefined()
       expect(world.mergeRequestCalls).toHaveLength(3)
 
@@ -1737,14 +1865,24 @@ const PIPELINE_WORDS = {
   gitlab: { title: 'Pipelines', noun: 'pipelines', sigil: '#' },
 }
 const PIPELINE_ARGV = {
-  github: ['gh', 'run', 'list', '--limit', '20', '--json', 'databaseId,status,conclusion,headBranch,url,workflowName,displayTitle,createdAt,updatedAt'],
+  github: [
+    'gh',
+    'run',
+    'list',
+    '--limit',
+    '20',
+    '--json',
+    'databaseId,status,conclusion,headBranch,url,workflowName,displayTitle,createdAt,updatedAt',
+  ],
   gitlab: ['glab', 'api', 'projects/:id/pipelines?order_by=id&sort=desc&per_page=20'],
 }
 // A pipeline row's state: icon and normalized word, one Text.
 const STATE_TEXT = /^[◐○✓✗⊘»] [a-z]+$/
 // A row's dimmed tracker word: lowercase letters and underscores only, unlike every other dimmed text of the tab.
 const trackerWords = async (ui: Mounted) =>
-  (await ui.findAll({ type: 'Text', text: /^[a-z_]+$/ })).filter(one => one.props.dimColor === true).map(one => (one as Found).text)
+  (await ui.findAll({ type: 'Text', text: /^[a-z_]+$/ }))
+    .filter(one => one.props.dimColor === true)
+    .map(one => (one as Found).text)
 
 for (const tracker of TRACKERS)
   test(`${tracker}: the third tab reads ${PIPELINE_WORDS[tracker].title}, counting only the running and waiting`, async ($, on) => {
@@ -1782,13 +1920,17 @@ for (const tracker of TRACKERS)
 for (const tracker of TRACKERS)
   test(`${tracker}: the tab lists at most 20 ${PIPELINE_WORDS[tracker].noun}, newest first`, async ($, on) => {
     const world = newWorld(tracker)
-    world.pipelines = Array.from({ length: 25 }, (_, i) => pipeline(1000 - i, 'main', 'success', ['completed', 'success'], (i + 1) * HOUR))
+    world.pipelines = Array.from({ length: 25 }, (_, i) =>
+      pipeline(1000 - i, 'main', 'success', ['completed', 'success'], (i + 1) * HOUR),
+    )
     await setup($, on, world)
     for (const surface of SURFACES) {
       const ui = await $.ui.mount({ ...PANE, surface })
       await ui.press({ key: 'tab:pipelines' })
       const links = await ui.findAll({ type: 'Link' })
-      expect(links.map(one => shown(one))).toEqual(world.pipelines.slice(0, 20).map(one => `↗ ${PIPELINE_WORDS[tracker].sigil}${one.id}`))
+      expect(links.map(one => shown(one))).toEqual(
+        world.pipelines.slice(0, 20).map(one => `↗ ${PIPELINE_WORDS[tracker].sigil}${one.id}`),
+      )
       await ui.press({ key: 'tab:issues' })
       await ui.unmount()
     }
@@ -1821,7 +1963,9 @@ for (const tracker of TRACKERS)
       expect(await ui.find({ type: 'Text', text: exactly('1d') })).toBeDefined()
       // GitHub's list names the workflow and the commit; GitLab's has neither
       expect(await ui.findAll({ type: 'Text', text: exactly('CI') })).toHaveLength(tracker === 'github' ? 4 : 0)
-      expect(await ui.find({ type: 'Text', text: exactly('Commit on main') })).toEqual(tracker === 'github' ? expect.anything() : undefined)
+      expect(await ui.find({ type: 'Text', text: exactly('Commit on main') })).toEqual(
+        tracker === 'github' ? expect.anything() : undefined,
+      )
       await ui.press({ key: 'tab:issues' })
       await ui.unmount()
     }
@@ -1837,7 +1981,14 @@ test('the six states each have their own icon and color', async ($, on) => {
     const ui = await $.ui.mount({ ...PANE, surface })
     await ui.press({ key: 'tab:pipelines' })
     const states = await ui.findAll({ type: 'Text', text: STATE_TEXT })
-    expect(states.map(one => one.text)).toEqual(['◐ running', '○ waiting', '✓ passed', '✗ failed', '⊘ canceled', '» skipped'])
+    expect(states.map(one => one.text)).toEqual([
+      '◐ running',
+      '○ waiting',
+      '✓ passed',
+      '✗ failed',
+      '⊘ canceled',
+      '» skipped',
+    ])
     expect(new Set(states.map(one => one.props.color)).size).toBeGreaterThanOrEqual(5)
     await ui.press({ key: 'tab:issues' })
     await ui.unmount()
@@ -1971,8 +2122,9 @@ for (const tracker of TRACKERS)
 // The model picker of the confirm row (#31).
 
 const CHOICES = ['opus', 'sonnet', 'haiku', 'session']
-const picker = async (ui: { findAll: (query: { type: 'Select' }) => Promise<{ key?: string; props: Record<string, unknown> }[]> }) =>
-  (await ui.findAll({ type: 'Select' })).at(0)
+const picker = async (ui: {
+  findAll: (query: { type: 'Select' }) => Promise<{ key?: string; props: Record<string, unknown> }[]>
+}) => (await ui.findAll({ type: 'Select' })).at(0)
 const valuesOf = (select: { props: Record<string, unknown> } | undefined) =>
   (select?.props.options as { value: string }[] | undefined)?.map(one => one.value)
 
@@ -1983,13 +2135,19 @@ const PRESELECTED: readonly (readonly [string, Record<string, unknown>, number, 
   ['implementModel for Implement', { implementModel: 'session' }, 40, 'session', CHOICES],
   ['wayfindModel for Wayfind', { wayfindModel: 'sonnet' }, 50, 'sonnet', CHOICES],
   [
-    'the Action\'s own option, with a defaultModel no Action uses still listed',
+    "the Action's own option, with a defaultModel no Action uses still listed",
     { defaultModel: 'claude-fable-5-2', triageModel: 'opus', implementModel: 'haiku', wayfindModel: 'opus' },
     40,
     'haiku',
     [...CHOICES, 'claude-fable-5-2'],
   ],
-  ['a full model id, listed too', { implementModel: 'claude-opus-5-6' }, 40, 'claude-opus-5-6', [...CHOICES, 'claude-opus-5-6']],
+  [
+    'a full model id, listed too',
+    { implementModel: 'claude-opus-5-6' },
+    40,
+    'claude-opus-5-6',
+    [...CHOICES, 'claude-opus-5-6'],
+  ],
 ]
 for (const [name, options, number, value, choices] of PRESELECTED)
   test(`the picker preselects ${name}`, async ($, on) => {
@@ -2140,7 +2298,11 @@ test('a /model that never answers runs no skill and says so after 5 s', async ($
 
 // The look of the confirm row (#33).
 
-const ROW_ACTIONS = [[35, 'Clear and triage'], [40, 'Clear and implement'], [50, 'Clear and wayfind']] as const
+const ROW_ACTIONS = [
+  [35, 'Clear and triage'],
+  [40, 'Clear and implement'],
+  [50, 'Clear and wayfind'],
+] as const
 for (const modelPicker of [true, false])
   test(`the confirm row, modelPicker ${modelPicker}: right-aligned controls that name the Action, and no other text`, async ($, on) => {
     const world = newWorld()
@@ -2170,7 +2332,9 @@ for (const modelPicker of [true, false])
 
 // The toolbar (#35).
 
-const toolbarOf = async (ui: { findAll: (query: { type: 'Button' }) => Promise<{ key: string | undefined; text: string }[]> }) =>
+const toolbarOf = async (ui: {
+  findAll: (query: { type: 'Button' }) => Promise<{ key: string | undefined; text: string }[]>
+}) =>
   (await ui.findAll({ type: 'Button' })).filter(one => one.key?.startsWith('toolbar:')).map(one => [one.key, one.text])
 // The person's Tab or click moving the pane's focus ring onto an element, or onto one of the engine's own stops.
 const focusOn = ($: Parameters<TestBody>[0], element?: string) =>
@@ -2185,9 +2349,18 @@ test('the toolbar shows Refresh, Pull and New issue on the default branch, Switc
     const [refresh, home, pull, plus] = icons[surface].map(icon => ` ${icon} `)
     await startOver($, kit, world, {})
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await toolbarOf(ui)).toEqual([['toolbar:refresh', refresh], ['toolbar:pull', pull], ['toolbar:new-issue', plus]])
+    expect(await toolbarOf(ui)).toEqual([
+      ['toolbar:refresh', refresh],
+      ['toolbar:pull', pull],
+      ['toolbar:new-issue', plus],
+    ])
     await startOver($, kit, world, { branch: 'feat/x' })
-    expect(await toolbarOf(ui)).toEqual([['toolbar:refresh', refresh], ['toolbar:switch', home], ['toolbar:pull', pull], ['toolbar:new-issue', plus]])
+    expect(await toolbarOf(ui)).toEqual([
+      ['toolbar:refresh', refresh],
+      ['toolbar:switch', home],
+      ['toolbar:pull', pull],
+      ['toolbar:new-issue', plus],
+    ])
     expect(await ui.find({ type: 'Text', text: /^Pull main$/ })).toBeUndefined()
     await ui.unmount()
   }
@@ -2198,7 +2371,12 @@ test('without a pointer the buttons show their tooltip as the label', async ($, 
   world.git.branch = 'feat/x'
   await setup($, on, world)
   const ui = await $.ui.mount({ ...PANE, surface: 'mobile' })
-  expect((await toolbarOf(ui)).map(([, label]) => label)).toEqual(['Refresh', 'Switch to main', 'Pull main', 'New issue'])
+  expect((await toolbarOf(ui)).map(([, label]) => label)).toEqual([
+    'Refresh',
+    'Switch to main',
+    'Pull main',
+    'New issue',
+  ])
   await ui.unmount()
 })
 
@@ -2206,7 +2384,12 @@ test('each button has a hidden tooltip out of the flow; the keyboard focus shows
   const world = newWorld()
   world.git.branch = 'feat/x'
   await setup($, on, world)
-  const hidden = [['Refresh', 'none'], ['Switch to main', 'none'], ['Pull main', 'none'], ['New issue', 'none']]
+  const hidden = [
+    ['Refresh', 'none'],
+    ['Switch to main', 'none'],
+    ['Pull main', 'none'],
+    ['New issue', 'none'],
+  ]
   for (const surface of SURFACES) {
     // the tooltips drawn after moving the focus onto each element in turn
     const tooltips = async (isFocused: boolean, ...elements: (string | undefined)[]) => {
@@ -2233,7 +2416,9 @@ test('Refresh refetches the three tabs and the branch, and says it was asked for
     const ui = await $.ui.mount({ ...PANE, surface })
     await ui.press({ key: 'toolbar:refresh' })
     await clock.settle()
-    expect([world.issueCalls, world.mergeRequestCalls.length, world.pipelineCalls.length]).toEqual(before.map(n => n + 1))
+    expect([world.issueCalls, world.mergeRequestCalls.length, world.pipelineCalls.length]).toEqual(
+      before.map(n => n + 1),
+    )
     expect(await ui.find({ type: 'Text', text: exactly('refreshed now · on request') })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: exactly(onBranch(surface, `feat/${surface}`)) })).toBeDefined()
     expect(toasts).toEqual([])
@@ -2361,10 +2546,20 @@ for (const [name, git] of [
 
 const SWITCH_REFUSED: readonly (readonly [string, Partial<Git>, World['status'], string])[] = [
   ['tracked changes', { dirty: true }, 'idle', 'Uncommitted changes on feat/x: commit or stash first.'],
-  ['the default branch in another worktree', { elsewhere: true }, 'idle', 'main is checked out in another worktree: nothing switched.'],
+  [
+    'the default branch in another worktree',
+    { elsewhere: true },
+    'idle',
+    'main is checked out in another worktree: nothing switched.',
+  ],
   ['Claude busy', {}, 'busy', 'Claude is working: switch again when the turn ends.'],
   ['Claude waiting', {}, 'waiting', 'Claude is working: switch again when the turn ends.'],
-  ['a git switch that fails', { switchFails: 'error: notes.md\nAborting' }, 'idle', 'git switch main failed: error: notes.md Aborting'],
+  [
+    'a git switch that fails',
+    { switchFails: 'error: notes.md\nAborting' },
+    'idle',
+    'git switch main failed: error: notes.md Aborting',
+  ],
 ]
 
 for (const [name, git, status, toast] of SWITCH_REFUSED)
@@ -2399,7 +2594,10 @@ test('while a Pull runs, a second Pull does nothing, and Switch and an Action ar
     await ui.press({ key: 'toolbar:switch' })
     await ui.press({ key: 'action:40' })
     await ui.press({ key: 'run:40' })
-    expect(kit.toasts).toEqual(['Pull main is running: Switch to main not run.', 'Pull main is running: /implement #40 not run.'])
+    expect(kit.toasts).toEqual([
+      'Pull main is running: Switch to main not run.',
+      'Pull main is running: /implement #40 not run.',
+    ])
     expect(world.git.branch).toBe('feat/x')
     expect(kit.runs).toEqual([])
 
@@ -2426,7 +2624,10 @@ test('while an Action starts, Pull and Switch are refused by its name', async ($
     await kit.clock.settle()
     await ui.press({ key: 'toolbar:switch' })
     await ui.press({ key: 'toolbar:pull' })
-    expect(kit.toasts).toEqual(['/implement #40 is running: Switch to main not run.', '/implement #40 is running: Pull main not run.'])
+    expect(kit.toasts).toEqual([
+      '/implement #40 is running: Switch to main not run.',
+      '/implement #40 is running: Pull main not run.',
+    ])
     release()
     await starting
     expect(kit.runs).toEqual(['/clear', '/model opus', '/mattpocock-skills:implement #40'])
@@ -2460,7 +2661,7 @@ const openNewIssue = async ($: Parameters<TestBody>[0], surface: (typeof SURFACE
   return ui
 }
 
-test('New issue is hidden without Matt Pocock\'s skills', async ($, on) => {
+test("New issue is hidden without Matt Pocock's skills", async ($, on) => {
   const world = newWorld()
   world.commands = ['issues:new-issue', 'other:triage']
   await setup($, on, world)
@@ -2493,7 +2694,7 @@ for (const modelPicker of [true, false])
     }
   })
 
-test('one confirm row at a time: New issue closes a card\'s, and a card\'s closes it', async ($, on) => {
+test("one confirm row at a time: New issue closes a card's, and a card's closes it", async ($, on) => {
   await setup($, on, newWorld())
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
@@ -2523,7 +2724,14 @@ for (const [name, draft, filled] of [
       await ui.select({ key: 'model:new-issue', value: 'haiku' })
       await ui.press({ key: 'run:new-issue' })
       expect(kit.toasts).toEqual([])
-      const steps = ['git fetch origin', 'git switch main', 'git merge --ff-only origin/main', '/clear', '/model haiku', `fill ${filled}`]
+      const steps = [
+        'git fetch origin',
+        'git switch main',
+        'git merge --ff-only origin/main',
+        '/clear',
+        '/model haiku',
+        `fill ${filled}`,
+      ]
       expect(world.log.filter(entry => steps.includes(entry))).toEqual(steps)
       // the skill itself is never run
       expect(kit.runs).toEqual(['/clear', '/model haiku'])
@@ -2550,7 +2758,12 @@ const NEW_ISSUE_REFUSED: readonly (readonly [string, Partial<Git>, World['status
   ['Claude busy', {}, 'busy', 'Claude is working: run /issues:new-issue again when the turn ends.'],
   ['Claude waiting', {}, 'waiting', 'Claude is working: run /issues:new-issue again when the turn ends.'],
   ['tracked changes', { dirty: true }, 'idle', 'Uncommitted changes on main: commit or stash first.'],
-  ['a diverged default branch', { ahead: 1, behind: 2 }, 'idle', 'main has diverged from origin/main: /issues:new-issue not run.'],
+  [
+    'a diverged default branch',
+    { ahead: 1, behind: 2 },
+    'idle',
+    'main has diverged from origin/main: /issues:new-issue not run.',
+  ],
 ]
 for (const [name, git, status, toast] of NEW_ISSUE_REFUSED)
   test(`New issue with ${name} is refused with a toast and leaves the session as it is`, async ($, on) => {
@@ -2746,7 +2959,8 @@ for (const tracker of TRACKERS)
       expect(argv.slice(0, 2)).toEqual(['claude', '-p'])
       expect(argv[2]).toMatch(/^\/mattpocock-skills:retro /)
       expect(after(argv, '--resume')).toEqual(['5e55-10n'])
-      for (const flag of ['--fork-session', '--no-session-persistence', '--restricted', '--strict-mcp-config']) expect(argv).toContain(flag)
+      for (const flag of ['--fork-session', '--no-session-persistence', '--restricted', '--strict-mcp-config'])
+        expect(argv).toContain(flag)
       expect(after(argv, '--model')).toEqual(['haiku'])
       expect(after(argv, '--permission-mode')).toEqual(['dontAsk'])
       expect(after(argv, '--permission-prompts')).toEqual(['none'])
@@ -2762,12 +2976,20 @@ for (const tracker of TRACKERS)
       ])
       expect(timeoutMs).toBe(600_000)
       // the session itself is left as it was
-      expect([kit.runs, world.gitCalls.filter(args => args[0] !== 'rev-parse' && args[0] !== 'status' && args[0] !== 'rev-list')]).toEqual([[], []])
+      expect([
+        kit.runs,
+        world.gitCalls.filter(args => args[0] !== 'rev-parse' && args[0] !== 'status' && args[0] !== 'rev-list'),
+      ]).toEqual([[], []])
       await ui.unmount()
     }
   })
 
-for (const [value, model] of [['sonnet', 'sonnet'], ['claude-haiku-9', 'claude-haiku-9'], ['', 'haiku'], ['session', 'haiku']] as const)
+for (const [value, model] of [
+  ['sonnet', 'sonnet'],
+  ['claude-haiku-9', 'claude-haiku-9'],
+  ['', 'haiku'],
+  ['session', 'haiku'],
+] as const)
   test(`retroModel '${value}' forks on ${model}, named in the row, and stays out of the other pickers`, async ($, on) => {
     const world = retroWorld()
     world.pluginConfigs = withOptions({ retroModel: value, defaultModel: 'opus' })
@@ -2805,11 +3027,31 @@ for (const tracker of TRACKERS)
   })
 
 const RETRO_ENDS: readonly (readonly [string, Partial<World>, string | RegExp])[] = [
-  ['finds nothing', { forkEnds: { said: '**NO ISSUE:** è già tutto nella #12.' } }, 'Retro published no issue: è già tutto nella #12.'],
-  ['says neither', { forkEnds: { said: 'All done!' } }, 'Retro failed: it ended with neither an issue link nor a reason.'],
-  ['names a link that is no issue', { forkEnds: { said: 'ISSUE: https://github.com/team/my-project' } }, 'Retro failed: it ended with neither an issue link nor a reason.'],
-  ['cannot resume', { forkEnds: { stderr: 'No conversation found with session ID: 5e55-10n\n' } }, 'Retro failed: No conversation found with session ID: 5e55-10n'],
-  ['reports an error', { forkEnds: { said: 'Prompt is too long', exitCode: 1, isError: true } }, 'Retro failed: Prompt is too long'],
+  [
+    'finds nothing',
+    { forkEnds: { said: '**NO ISSUE:** è già tutto nella #12.' } },
+    'Retro published no issue: è già tutto nella #12.',
+  ],
+  [
+    'says neither',
+    { forkEnds: { said: 'All done!' } },
+    'Retro failed: it ended with neither an issue link nor a reason.',
+  ],
+  [
+    'names a link that is no issue',
+    { forkEnds: { said: 'ISSUE: https://github.com/team/my-project' } },
+    'Retro failed: it ended with neither an issue link nor a reason.',
+  ],
+  [
+    'cannot resume',
+    { forkEnds: { stderr: 'No conversation found with session ID: 5e55-10n\n' } },
+    'Retro failed: No conversation found with session ID: 5e55-10n',
+  ],
+  [
+    'reports an error',
+    { forkEnds: { said: 'Prompt is too long', exitCode: 1, isError: true } },
+    'Retro failed: Prompt is too long',
+  ],
   ['times out', { forkEnds: { deny: 'claude timed out after 600000 ms' } }, /^Retro failed: ./],
   ['finds no skills folder', { plugins: [] }, "Retro failed: the folder of Matt Pocock's skills was not found."],
 ]
@@ -2836,13 +3078,29 @@ for (const [name, ends, toast] of RETRO_ENDS)
   })
 
 const plugin = (scope: string, version: string, projectPath?: string, enabled = true) => ({
-  id: 'mattpocock-skills@mattpocock', scope, enabled, projectPath, installPath: `/plugins/${version}`,
+  id: 'mattpocock-skills@mattpocock',
+  scope,
+  enabled,
+  projectPath,
+  installPath: `/plugins/${version}`,
 })
 const COPIES: readonly (readonly [string, unknown[], string])[] = [
-  ['the project over the user', [plugin('project', '1', '/work/other'), plugin('user', '2'), plugin('project', '3', '/work/repo')], '/plugins/3'],
-  ['the nearest project', [plugin('project', '1', '/work/repo'), plugin('project', '2', '/work/repo/packages/app')], '/plugins/2'],
+  [
+    'the project over the user',
+    [plugin('project', '1', '/work/other'), plugin('user', '2'), plugin('project', '3', '/work/repo')],
+    '/plugins/3',
+  ],
+  [
+    'the nearest project',
+    [plugin('project', '1', '/work/repo'), plugin('project', '2', '/work/repo/packages/app')],
+    '/plugins/2',
+  ],
   ['the user over another project', [plugin('project', '1', '/work/rep'), plugin('user', '2')], '/plugins/2'],
-  ['any enabled one last', [plugin('project', '1', '/work/repo', false), plugin('project', '2', '/work/other')], '/plugins/2'],
+  [
+    'any enabled one last',
+    [plugin('project', '1', '/work/repo', false), plugin('project', '2', '/work/other')],
+    '/plugins/2',
+  ],
 ]
 for (const [name, plugins, dir] of COPIES)
   test(`the fork loads the installed copy of the skills of ${name}`, async ($, on) => {
@@ -2877,7 +3135,11 @@ test('retroModel is read when the row opens, before any refresh has', async ($, 
 const FORK_REFUSED: readonly (readonly [string, Partial<World>, string])[] = [
   ['Claude busy', { status: 'busy' }, 'Claude is working: run /retro again when the turn ends.'],
   ['Claude waiting', { status: 'waiting' }, 'Claude is working: run /retro again when the turn ends.'],
-  ['a transcript not written yet', { hasTranscript: false }, 'This session has no transcript on this machine: nothing to fork.'],
+  [
+    'a transcript not written yet',
+    { hasTranscript: false },
+    'This session has no transcript on this machine: nothing to fork.',
+  ],
   ['no transcript', { transcriptPath: '' }, 'This session has no transcript on this machine: nothing to fork.'],
 ]
 for (const [name, state, toast] of FORK_REFUSED)

@@ -1,7 +1,7 @@
 ---
 name: new-issue
 description: Turn an idea into one agent-ready issue, or learn which skill the idea needs instead.
-argument-hint: "<idea>"
+argument-hint: '<idea>'
 disable-model-invocation: true
 ---
 
@@ -50,11 +50,11 @@ Done when the list has fog, or when every decision is settled or an open questio
 
 List the **vertical slices** of the work: each a narrow but complete path through every layer, verifiable on its own. A session holds the slices that fit in one fresh context window, tests and review included. The list is done when the slices together cover the whole idea. Read the route off the two lists, whatever the idea's apparent difficulty:
 
-| What the lists show | Route |
-| --- | --- |
-| Fog | Publish nothing. The command to type is `/mattpocock-skills:wayfinder <the idea>`. |
+| What the lists show                        | Route                                                                                                         |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| Fog                                        | Publish nothing. The command to type is `/mattpocock-skills:wayfinder <the idea>`.                            |
 | No fog, more slices than one session holds | Publish nothing. The commands to type are `/mattpocock-skills:to-spec`, then `/mattpocock-skills:to-tickets`. |
-| No fog, one session's work | Publish one issue: step 5. |
+| No fog, one session's work                 | Publish one issue: step 5.                                                                                    |
 
 Only the user can start those skills. On a handover, end with the command, to type **in this session** so it keeps this context, and the reason: the fog, or the slices, listed. Add the assumptions and the open questions, so the next skill starts from them. Then stop.
 
@@ -75,18 +75,23 @@ What happens now. For a bug, the broken behavior, with the steps that reproduce 
 What happens once the work is done, edge cases and errors included.
 
 **Key interfaces:**
+
 - `TypeName` or `functionName()`: what changes, and why
 
 **Acceptance criteria:**
+
 - [ ] A specific criterion, testable on its own
 
 **Out of scope:**
+
 - An adjacent thing this issue leaves alone
 
 **Assumptions:**
+
 - A choice the agent made, and why
 
 **Open questions:**
+
 - A question left unanswered, and what hangs on it
 
 **Route:**
