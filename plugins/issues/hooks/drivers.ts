@@ -83,7 +83,8 @@ const jsonCli = (cli: string, tracker: string) => {
     return `${tracker} API error: ${said.slice(0, 160) || `${cli} failed.`}`
   }
 
-  return async (run: Run, args: string[]): Promise<unknown> => {
+  // denied words a 401 that means a missing permission, not a missing login
+  return async (run: Run, args: string[], denied?: string): Promise<unknown> => {
     let ran
     try {
       ran = await run([cli, ...args])
@@ -95,7 +96,11 @@ const jsonCli = (cli: string, tracker: string) => {
           : `${cli} is not installed (or not on PATH).`,
       )
     }
-    if (ran.exitCode !== 0) throw new Problem(explain(ran.stderr || ran.stdout))
+    if (ran.exitCode !== 0) {
+      const said = ran.stderr || ran.stdout
+      if (denied !== undefined && /\b401\b/.test(said)) throw new Problem(`${tracker} API error: ${denied}`)
+      throw new Problem(explain(said))
+    }
     try {
       return JSON.parse(ran.stdout)
     } catch {
@@ -302,7 +307,11 @@ const gitlab: Driver = {
   },
   merge: async (run, one) => {
     // no squash or branch removal parameter: the project's and the merge request's settings apply
-    await glab(run, ['api', `projects/:id/merge_requests/${one.number}/merge`, '-X', 'PUT', '-f', `sha=${one.sha}`])
+    await glab(
+      run,
+      ['api', `projects/:id/merge_requests/${one.number}/merge`, '-X', 'PUT', '-f', `sha=${one.sha}`],
+      '401 Unauthorized, you may not merge it.',
+    )
   },
 }
 

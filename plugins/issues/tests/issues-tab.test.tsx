@@ -19,10 +19,10 @@ import {
   picker,
 } from './world'
 
-// The tracker CLIs that ran, each once.
-const clisOf = (world: World) => [...new Set(world.calls.map(argv => argv[0]))]
-
 // The Issues tab: its cards and filters, the tracker and settings behind it, and what refreshes it.
+
+// Without their number, so a driver can add a call and these tests stand.
+const clisOf = (world: World) => [...new Set(world.calls.map(argv => argv[0]))]
 
 const AMBER = '#f0b35a'
 const GREY = '#888888'

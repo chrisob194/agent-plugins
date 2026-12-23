@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { DAY, SURFACES, TRACKERS, type Mounted, PANE, history, issue, mr, newWorld, setup } from './world'
+import { DAY, SURFACES, TRACKERS, type Mounted, MR_WORDS, PANE, history, issue, mr, newWorld, setup } from './world'
 
 // The state icons on the cards, in their order.
 const icons = async (ui: Mounted) =>
@@ -67,7 +67,6 @@ for (const tracker of TRACKERS)
   })
 
 const MERGEABLE = { github: 'CLEAN', gitlab: 'MERGEABLE' }
-const SIGIL = { github: '#', gitlab: '!' }
 type Buttons = { findAll: (query: { type: 'Button' }) => Promise<{ key: string | undefined }[]> }
 const mergeButtons = async (ui: Buttons) =>
   (await ui.findAll({ type: 'Button' })).map(one => one.key).filter(key => key?.startsWith('merge:'))
@@ -239,7 +238,7 @@ for (const tracker of TRACKERS)
         await ui.press({ key: 'run:mr:20' })
         await clock.settle()
         expect(world.merges).toEqual([MERGE_ARGV[tracker]])
-        expect(toasts).toEqual([`Merged ${SIGIL[tracker]}20 Change`])
+        expect(toasts).toEqual([`Merged ${MR_WORDS[tracker].sigil}20 Change`])
         expect(await ui.findAll({ type: 'Link' })).toHaveLength(0)
         // the refresh rereads the branch, and nothing changes the clone or the session
         expect(world.log.filter(one => !/^git (?:rev-parse|status|rev-list) /.test(one))).toEqual(['merge'])
@@ -263,7 +262,7 @@ for (const tracker of TRACKERS)
       await ui.press({ key: 'run:mr:20' })
       await clock.settle()
       expect(toasts).toHaveLength(1)
-      expect(toasts[0]).toStartWith(`Merge of ${SIGIL[tracker]}20 failed: `)
+      expect(toasts[0]).toStartWith(`Merge of ${MR_WORDS[tracker].sigil}20 failed: `)
       expect(toasts[0]).toContain(world.mergeRefusal)
       expect(world.issueCalls).toBe(before + 1)
       await ui.unmount()
@@ -317,6 +316,37 @@ test('gitlab: the confirm rows of issue 5 and merge request 5 are apart', async 
     expect(await mergeButtons(ui)).toEqual(['merge:5'])
     await ui.press({ key: 'tab:issues' })
     await ui.press({ key: 'cancel:5' })
+    await ui.unmount()
+  }
+})
+
+for (const tracker of TRACKERS)
+  test(`${tracker}: a CI and merge state of another head commit than the listed one are left out`, async ($, on) => {
+    const world = newWorld(tracker)
+    world.mergeRequests = [mr(20, 'Change', 'topic', { ci: CI[0]!, mergeState: MERGEABLE, movedTo: 'sha-new' })]
+    await setup($, on, world)
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...PANE, surface })
+      await ui.press({ key: 'tab:mergeRequests' })
+      expect(await ui.findAll({ type: 'Link' })).toHaveLength(1)
+      expect({ icons: await icons(ui), buttons: await mergeButtons(ui) }).toEqual({ icons: [], buttons: [] })
+      await ui.unmount()
+    }
+  })
+
+test('gitlab: a merge refused with 401 names the missing permission, not a missing login', async ($, on) => {
+  const world = newWorld('gitlab')
+  world.mergeRequests = [mr(20, 'Change', 'topic', { mergeState: MERGEABLE })]
+  world.mergeRefusal = 'glab: 401 Unauthorized (HTTP 401)'
+  const { clock, toasts } = await setup($, on, world)
+  for (const surface of SURFACES) {
+    toasts.length = 0
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'tab:mergeRequests' })
+    await ui.press({ key: 'merge:20' })
+    await ui.press({ key: 'run:mr:20' })
+    await clock.settle()
+    expect(toasts).toEqual(['Merge of !20 failed: GitLab API error: 401 Unauthorized, you may not merge it.'])
     await ui.unmount()
   }
 })

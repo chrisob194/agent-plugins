@@ -517,7 +517,7 @@ const refresh = async ($: EngineInterface, trigger: string) => {
   }
 }
 
-// The merges under way, by the page of their merge request.
+// The merges under way, by page: a number alone repeats across trackers.
 const merging = new Set<string>()
 
 // Not an Action: it leaves the session and the clone alone, so it neither waits for Claude nor takes the lock.

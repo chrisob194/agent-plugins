@@ -115,6 +115,8 @@ type MrFixture = {
   closesElsewhere: number[]
   // the head commit, in the list and in the calls of its own that tell its CI and merge state
   sha: string
+  // the head those calls saw, when a push came between them and the list
+  movedTo?: string
   // the CI as each tracker's GraphQL words it; null when none ran
   ci: { github: string; gitlab: string } | null
   // whether it can be merged, as each tracker's GraphQL words it
@@ -142,6 +144,11 @@ export const MERGE_REQUESTS = [
   mr(13, 'Draft: rework the export', 'feature-x', { draft: true, conflicts: true, author: 'bob', age: DAY }),
   mr(14, 'Rename the settings command', '37-rename-settings', { age: 2 * DAY, closesElsewhere: [37] }),
 ]
+// The tracker's own words for a merge request.
+export const MR_WORDS = {
+  github: { title: 'Pull requests', noun: 'pull requests', sigil: '#' },
+  gitlab: { title: 'Merge requests', noun: 'merge requests', sigil: '!' },
+}
 export const MR_URL = {
   github: (n: number) => `https://github.com/team/my-project/pull/${n}`,
   gitlab: (n: number) => `https://gitlab.example.com/team/my-project/-/merge_requests/${n}`,
@@ -192,7 +199,7 @@ const graphqlAnswer = (world: World, cli: string, argv: string[]) => {
           mergeRequests: {
             nodes: open.map(one => ({
               iid: String(one.number),
-              diffHeadSha: one.sha,
+              diffHeadSha: one.movedTo ?? one.sha,
               headPipeline: one.ci && { status: one.ci.gitlab },
               detailedMergeStatus: one.mergeState.gitlab,
               userPermissions: { canMerge: world.permission.gitlab },
@@ -211,7 +218,7 @@ const graphqlAnswer = (world: World, cli: string, argv: string[]) => {
         pullRequests: {
           nodes: open.map(one => ({
             number: one.number,
-            headRefOid: one.sha,
+            headRefOid: one.movedTo ?? one.sha,
             ...(isMergeState
               ? { isDraft: one.draft, mergeStateStatus: one.mergeState.github }
               : { statusCheckRollup: one.ci && { state: one.ci.github } }),

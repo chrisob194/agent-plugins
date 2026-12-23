@@ -14,6 +14,7 @@ import {
   BAND,
   MERGE_REQUESTS,
   MR_URL,
+  MR_WORDS,
   history,
   pipeline,
   PIPELINES,
@@ -26,12 +27,6 @@ import {
 // What a Link shows: the kit's text leads with its href.
 type Found = { text: string; props: Record<string, unknown> }
 const shown = (link: Found | undefined) => link?.text.replace(String(link.props.href), '')
-
-// The tracker's own words for a merge request.
-const MR_WORDS = {
-  github: { title: 'Pull requests', noun: 'pull requests', sigil: '#' },
-  gitlab: { title: 'Merge requests', noun: 'merge requests', sigil: '!' },
-}
 
 for (const tracker of TRACKERS)
   test(`${tracker}: the tabs count the open issues and the open ${MR_WORDS[tracker].noun}; the header names the project`, async ($, on) => {
