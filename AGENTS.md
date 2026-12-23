@@ -1,5 +1,9 @@
 # Agent Instructions
 
+## Developing
+
+The commands to check a plugin, and where the `claude-code` types come from. Read `docs/agents/developing.md` before changing a plugin, and when the typecheck reports errors about `claude-code`.
+
 ## Agent skills
 
 ### Issue tracker
