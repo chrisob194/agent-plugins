@@ -24,6 +24,10 @@ _Avoid_: workflow run, build, job (a pipeline's step)
 What the issues pane does after a confirm to put a skill to work. All but Retro take the same steps: **Alignment**, clear the session, switch the model, start the skill. Triage, Implement and Wayfind sit on an issue's card and run one of Matt Pocock's skills on it. New issue belongs to no issue: a **Toolbar button** opens its confirm, and it leaves this plugin's own skill in the prompt box, for the user to complete and send. Retro belongs to no issue either and looks back on the session, so it takes none of those steps: it runs Matt Pocock's retro in the session as it is, or in a **Forked retro**.
 _Avoid_: command, shortcut
 
+**Merge**:
+What the pane does, after a confirm, to an open **Merge request** its **Tracker** says can be merged: it asks the **Tracker** to merge it. It starts no skill and leaves the session and the local clone as they are, so it is not an **Action**.
+_Avoid_: accept, land
+
 **Forked retro**:
 A Retro run in the background by a copy of the session, on a model of its own, which publishes its candidates as one issue. The session it copies gets no message from it.
 _Avoid_: background agent, subagent
