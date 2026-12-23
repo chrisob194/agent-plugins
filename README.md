@@ -109,7 +109,7 @@ claude --plugin-dir plugins/issues
 
 On every pull request and push to `main`, a GitHub Actions workflow runs in the `oven/bun` image: it checks the format, lints, validates the issues plugin and runs its tests. It does not typecheck, because the types below are not in the repo: run `bun run typecheck` locally. For the same reason `bun lint` finds more locally, such as an engine call that is not awaited.
 
-When you update Bun, change `packageManager` and `engines.bun` in `package.json` and the image tag in `.github/workflows/check.yml` together. The workflow fails when the image differs from `packageManager`; nothing checks `engines.bun`.
+When you update Bun, change `packageManager` in `package.json` and the image tag in `.github/workflows/check.yml` together. The workflow fails when they differ.
 
 The types of the `claude-code` module are not in npm or in this repo: Claude Code writes them to `plugins/issues/.claude-plugin/types/`, which git ignores, when an interactive session loads the plugin from its folder. Without them the typecheck reports hundreds of false errors, `Cannot find module 'claude-code'` among them. To generate them, or to update them after a Claude Code update, run `claude --plugin-dir plugins/issues` in the main checkout and exit once the prompt appears. `claude -p`, `claude plugin validate` and `claude plugin test` do not write them.
 

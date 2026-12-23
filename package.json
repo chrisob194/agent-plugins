@@ -2,9 +2,6 @@
   "name": "agent-plugins",
   "private": true,
   "packageManager": "bun@1.5.0",
-  "engines": {
-    "bun": "1.5.0"
-  },
   "scripts": {
     "prepare": "git config core.hooksPath .githooks",
     "typecheck": "bun check -p plugins/issues",
