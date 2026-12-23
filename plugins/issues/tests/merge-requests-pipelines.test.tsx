@@ -6,6 +6,7 @@ import {
   TRACKERS,
   REMOTE,
   CLI,
+  REFRESH_CALLS,
   exactly,
   type Mounted,
   leaf,
@@ -13,6 +14,7 @@ import {
   BAND,
   MERGE_REQUESTS,
   MR_URL,
+  MR_WORDS,
   history,
   pipeline,
   PIPELINES,
@@ -25,12 +27,6 @@ import {
 // What a Link shows: the kit's text leads with its href.
 type Found = { text: string; props: Record<string, unknown> }
 const shown = (link: Found | undefined) => link?.text.replace(String(link.props.href), '')
-
-// The tracker's own words for a merge request.
-const MR_WORDS = {
-  github: { title: 'Pull requests', noun: 'pull requests', sigil: '#' },
-  gitlab: { title: 'Merge requests', noun: 'merge requests', sigil: '!' },
-}
 
 for (const tracker of TRACKERS)
   test(`${tracker}: the tabs count the open issues and the open ${MR_WORDS[tracker].noun}; the header names the project`, async ($, on) => {
@@ -50,10 +46,10 @@ for (const tracker of TRACKERS)
   })
 
 for (const tracker of TRACKERS)
-  test(`${tracker}: a refresh makes one tracker call more than the issues alone, for the open ${MR_WORDS[tracker].noun}`, async ($, on) => {
+  test(`${tracker}: a refresh makes one list call for the open ${MR_WORDS[tracker].noun}`, async ($, on) => {
     const world = newWorld(tracker)
     await setup($, on, world)
-    expect(world.calls).toHaveLength(4 + 1)
+    expect(world.calls).toHaveLength(REFRESH_CALLS[tracker])
     expect(world.mergeRequestCalls).toEqual([
       tracker === 'github'
         ? [
@@ -65,7 +61,7 @@ for (const tracker of TRACKERS)
             '--limit',
             '100',
             '--json',
-            'number,title,url,isDraft,mergeable,headRefName,author,updatedAt,closingIssuesReferences',
+            'number,title,url,isDraft,mergeable,headRefName,headRefOid,author,updatedAt,closingIssuesReferences',
           ]
         : ['glab', 'api', 'projects/:id/merge_requests?state=opened&per_page=100'],
     ])
@@ -349,10 +345,10 @@ for (const tracker of TRACKERS)
   })
 
 for (const tracker of TRACKERS)
-  test(`${tracker}: a refresh makes one tracker call more for the latest ${PIPELINE_WORDS[tracker].noun}, of every branch`, async ($, on) => {
+  test(`${tracker}: a refresh makes one list call for the latest ${PIPELINE_WORDS[tracker].noun}, of every branch`, async ($, on) => {
     const world = newWorld(tracker)
     await setup($, on, world)
-    expect(world.calls).toHaveLength(4 + 1)
+    expect(world.calls).toHaveLength(REFRESH_CALLS[tracker])
     expect(world.pipelineCalls).toEqual([PIPELINE_ARGV[tracker]])
   })
 

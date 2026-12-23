@@ -18,6 +18,8 @@ export const REMOTE = {
   gitlab: 'https://gitlab.example.com/team/my-project.git',
 }
 export const CLI = { github: 'gh', gitlab: 'glab' }
+// The tracker calls of one refresh: project, issues, labels, merge requests, pipelines, and the details of the merge requests (GitHub's CI and merge state apart).
+export const REFRESH_CALLS = { github: 5 + 2, gitlab: 5 + 1 }
 // The branch glyph each surface draws: a Nerd Font one on the terminal only.
 export const GLYPH: Record<(typeof SURFACES)[number], string> = { terminal: '\ue0a0', desktop: '⎇' }
 // The indicator's whole text on a surface, e.g. onBranch('terminal', 'main [⇣3]').
@@ -111,8 +113,16 @@ type MrFixture = {
   // the issues a GitHub pull request closes, in this repo and in another; GitLab reads the branch instead
   closes: number[]
   closesElsewhere: number[]
+  // the head commit, in the list and in the calls of its own that tell its CI and merge state
+  sha: string
+  // the head those calls saw, when a push came between them and the list
+  movedTo?: string
+  // the CI as each tracker's GraphQL words it; null when none ran
+  ci: { github: string; gitlab: string } | null
+  // whether it can be merged, as each tracker's GraphQL words it
+  mergeState: { github: string; gitlab: string }
 }
-const mr = (number: number, title: string, branch: string, more: Partial<MrFixture> = {}): MrFixture => ({
+export const mr = (number: number, title: string, branch: string, more: Partial<MrFixture> = {}): MrFixture => ({
   number,
   title,
   branch,
@@ -123,6 +133,9 @@ const mr = (number: number, title: string, branch: string, more: Partial<MrFixtu
   conflicts: false,
   closes: [],
   closesElsewhere: [],
+  sha: `sha-${number}`,
+  ci: null,
+  mergeState: { github: 'BLOCKED', gitlab: 'NOT_APPROVED' },
   ...more,
 })
 // #12 closes #40 on both trackers; #14's branch names #37, which only GitLab reads, and on GitHub it closes another repo's #37.
@@ -131,6 +144,11 @@ export const MERGE_REQUESTS = [
   mr(13, 'Draft: rework the export', 'feature-x', { draft: true, conflicts: true, author: 'bob', age: DAY }),
   mr(14, 'Rename the settings command', '37-rename-settings', { age: 2 * DAY, closesElsewhere: [37] }),
 ]
+// The tracker's own words for a merge request.
+export const MR_WORDS = {
+  github: { title: 'Pull requests', noun: 'pull requests', sigil: '#' },
+  gitlab: { title: 'Merge requests', noun: 'merge requests', sigil: '!' },
+}
 export const MR_URL = {
   github: (n: number) => `https://github.com/team/my-project/pull/${n}`,
   gitlab: (n: number) => `https://gitlab.example.com/team/my-project/-/merge_requests/${n}`,
@@ -142,6 +160,7 @@ const asGithubPr = (one: MrFixture) => ({
   isDraft: one.draft,
   mergeable: one.conflicts ? 'CONFLICTING' : 'MERGEABLE',
   headRefName: one.branch,
+  headRefOid: one.sha,
   author: { id: 'U_1', is_bot: false, login: one.author, name: '' },
   updatedAt: new Date(NOW - one.age).toISOString(),
   closingIssuesReferences: [
@@ -164,9 +183,51 @@ const asGitlabMr = (one: MrFixture) => ({
   draft: one.draft,
   has_conflicts: one.conflicts,
   source_branch: one.branch,
+  sha: one.sha,
   author: { id: 1, username: one.author },
   updated_at: new Date(NOW - one.age).toISOString(),
 })
+// What the trackers' GraphQL answers on the open merge requests, as many as the query asks for.
+const graphqlAnswer = (world: World, cli: string, argv: string[]) => {
+  const query = argv.find(arg => arg.startsWith('query='))!
+  const first = Number(/first: ?(\d+)/.exec(query)?.[1])
+  const open = world.mergeRequests.filter(one => one.state === 'open').slice(0, first)
+  if (cli === 'glab')
+    return {
+      data: {
+        project: {
+          mergeRequests: {
+            nodes: open.map(one => ({
+              iid: String(one.number),
+              diffHeadSha: one.movedTo ?? one.sha,
+              headPipeline: one.ci && { status: one.ci.gitlab },
+              detailedMergeStatus: one.mergeState.gitlab,
+              userPermissions: { canMerge: world.permission.gitlab },
+            })),
+          },
+        },
+      },
+    }
+  // GitHub is too slow at mergeStateStatus to answer it for a long list, or beside the CI
+  const isMergeState = query.includes('mergeStateStatus')
+  if (isMergeState) expect([first, query.includes('statusCheckRollup')]).toEqual([20, false])
+  return {
+    data: {
+      repository: {
+        viewerPermission: world.permission.github,
+        pullRequests: {
+          nodes: open.map(one => ({
+            number: one.number,
+            headRefOid: one.movedTo ?? one.sha,
+            ...(isMergeState
+              ? { isDraft: one.draft, mergeStateStatus: one.mergeState.github }
+              : { statusCheckRollup: one.ci && { state: one.ci.github } }),
+          })),
+        },
+      },
+    },
+  }
+}
 // n merge requests in one state, newest first.
 export const history = (state: MergeRequestFilter, n: number, from: number) =>
   Array.from({ length: n }, (_, i) =>
@@ -281,6 +342,18 @@ export type World = {
   // stderr of the issues call alone, of the merge requests call alone
   issuesFailure?: string
   mergeRequestsFailure?: string
+  // stderr of the call for their CI alone (on GitLab it tells the merge state too)
+  ciFailure?: string
+  // stderr of GitHub's call for their merge state alone
+  mergeStateFailure?: string
+  // what the user may do in the repo: GitHub's viewerPermission, GitLab's canMerge
+  permission: { github: string; gitlab: boolean }
+  // the argv of every merge
+  merges: string[][]
+  // stderr of a refused merge, when set
+  mergeRefusal?: string
+  // resolves a held merge, when set
+  mergeHold?: Promise<void>
   // every merge requests call's argv
   mergeRequestCalls: string[][]
   // newest first
@@ -523,6 +596,22 @@ export const setup = async ($: Parameters<TestBody>[0], on: On, world: World) =>
     }
     if (world.failure !== undefined) return failed(world.failure)
     if (isIssues && world.issuesFailure !== undefined) return failed(world.issuesFailure)
+    if (argv.includes('PUT')) {
+      world.merges.push(argv)
+      world.log.push('merge')
+      await world.mergeHold
+      if (world.mergeRefusal !== undefined) return failed(world.mergeRefusal)
+      const number = Number(/\/(\d+)\/merge$/.exec(argv[2]!)?.[1])
+      world.mergeRequests = world.mergeRequests.map(one => (one.number === number ? { ...one, state: 'merged' } : one))
+      return ok({ merged: true })
+    }
+    if (argv.includes('viewerDefaultMergeMethod')) return ok({ viewerDefaultMergeMethod: 'SQUASH' })
+    if (argv[2] === 'graphql') {
+      if (argv.some(arg => arg.includes('mergeStateStatus'))) {
+        if (world.mergeStateFailure !== undefined) return failed(world.mergeStateFailure)
+      } else if (world.ciFailure !== undefined) return failed(world.ciFailure)
+      return ok(graphqlAnswer(world, cli!, argv))
+    }
     if (isMergeRequests) {
       world.mergeRequestCalls.push(argv)
       if (world.mergeRequestsFailure !== undefined) return failed(world.mergeRequestsFailure)
@@ -570,6 +659,8 @@ export const newWorld = (tracker: Tracker = 'gitlab'): World => ({
   issues: [...ISSUES],
   mergeRequests: [...MERGE_REQUESTS],
   mergeRequestCalls: [],
+  permission: { github: 'WRITE', gitlab: true },
+  merges: [],
   pipelines: [...PIPELINES],
   pipelineCalls: [],
   issueCalls: 0,
