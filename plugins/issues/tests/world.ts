@@ -1,4 +1,4 @@
-// The mocked world the test files share. Not named *.test.ts, or the runner would take it for a test file.
+// The mocked world and the UI helpers the test files share. Not named *.test.ts, or the runner would take it for a test file.
 import { expect, mock } from 'claude-code/testing'
 import type { On, PromptFillResult, SessionInfo, SessionState, SettingsSource } from 'claude-code'
 import type { TestBody } from 'claude-code/testing'
@@ -606,6 +606,7 @@ export const startOver = async ($: Parameters<TestBody>[0], kit: Kit, world: Wor
   world.log = []
 }
 
+// The model picker of the confirm row: its choices, its Select and the values that offers.
 export const CHOICES = ['opus', 'sonnet', 'haiku', 'session']
 
 export const picker = async (ui: {

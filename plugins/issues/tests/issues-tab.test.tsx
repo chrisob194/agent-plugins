@@ -18,6 +18,8 @@ import {
   picker,
 } from './world'
 
+// The Issues tab: its cards and filters, the tracker and settings behind it, and what refreshes it.
+
 const AMBER = '#f0b35a'
 const GREY = '#888888'
 // A row chip's text: padded on the terminal, bare on Desktop where its Box paints the color.

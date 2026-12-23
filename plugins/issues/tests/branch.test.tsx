@@ -17,10 +17,10 @@ import {
   startOver,
 } from './world'
 
+// Branch state, Drift, Pull and Alignment (#16).
+
 // A toolbar button's label where a pointer can reveal its tooltip.
 const TOOL_ICON = /^ [\uf021\uf015\uf019\uf067\uf1da↻⌂⇣+↶] $/
-
-// Branch state, Drift, Pull and Alignment (#16).
 
 for (const tracker of TRACKERS)
   test(`${tracker}: the default branch comes from the tracker and the indicator shows it`, async ($, on) => {
