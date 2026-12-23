@@ -50,6 +50,8 @@ export type Driver = {
   // Rejects with a Problem when the project does not answer.
   fetch: (run: Run) => Promise<Fetched>
   fetchPage: (run: Run, filter: MergeRequestPages['filter'], page: number) => Promise<Page>
+  // Merges at the head commit the item was read at, with the repo's own settings; rejects with a Problem when refused.
+  merge: (run: Run, one: MergeRequest) => Promise<void>
   // When an agent's Bash command touches issues, merge requests, pipelines or the remote, else undefined.
   recognize: (command: string) => Recognized | undefined
 }
@@ -136,7 +138,7 @@ const labelsOf = (list: unknown): Label[] =>
   (list as Label[]).map(({ name, color }) => ({ name, color: withHash(color) }))
 
 // What a call of its own tells about an open merge request, so the list never waits on it to be right.
-type Detail = Pick<MergeRequest, 'number' | 'sha'> & Partial<Pick<MergeRequest, 'ci'>>
+type Detail = Pick<MergeRequest, 'number' | 'sha'> & Partial<Pick<MergeRequest, 'ci' | 'canMerge'>>
 
 // A failed call adds nothing; one that saw another head commit does not speak of the listed one.
 const withDetails = (list: Outcome<MergeRequest[]>, calls: Outcome<Detail[]>[]): Outcome<MergeRequest[]> => {
@@ -175,6 +177,7 @@ const fromGitlab = (list: unknown): MergeRequest[] =>
     issue: issueOfBranch(one.source_branch),
     sha: one.sha,
     ci: null,
+    canMerge: false,
   }))
 
 type GitlabPipeline = {
@@ -218,11 +221,17 @@ const fromGitlabPipelines = (list: unknown): Pipeline[] =>
 const GITLAB_DETAILS = `query($path: ID!) {
   project(fullPath: $path) {
     mergeRequests(state: opened, sort: CREATED_DESC, first: 100) {
-      nodes { iid diffHeadSha headPipeline { status } }
+      nodes { iid diffHeadSha headPipeline { status } detailedMergeStatus userPermissions { canMerge } }
     }
   }
 }`
-type GitlabDetail = { iid: string; diffHeadSha: string; headPipeline: { status: string } | null }
+type GitlabDetail = {
+  iid: string
+  diffHeadSha: string
+  headPipeline: { status: string } | null
+  detailedMergeStatus: string
+  userPermissions: { canMerge: boolean }
+}
 
 const fromGitlabDetails = (answer: unknown): Detail[] =>
   (answer as { data: { project: { mergeRequests: { nodes: GitlabDetail[] } } } }).data.project.mergeRequests.nodes.map(
@@ -231,6 +240,7 @@ const fromGitlabDetails = (answer: unknown): Detail[] =>
       sha: one.diffHeadSha,
       // GraphQL shouts the states the REST list whispers
       ci: one.headPipeline && gitlabState(one.headPipeline.status.toLowerCase()).state,
+      canMerge: one.detailedMergeStatus === 'MERGEABLE' && one.userPermissions.canMerge,
     }),
   )
 
@@ -290,6 +300,10 @@ const gitlab: Driver = {
     // shortcut: a full page counts as more, so exactly 20·n leaves one Show more that adds none; read X-Next-Page if it matters
     return { items, hasMore: items.length === PAGE_SIZE }
   },
+  merge: async (run, one) => {
+    // no squash or branch removal parameter: the project's and the merge request's settings apply
+    await glab(run, ['api', `projects/:id/merge_requests/${one.number}/merge`, '-X', 'PUT', '-f', `sha=${one.sha}`])
+  },
 }
 
 type GithubIssue = { number: number; title: string; labels: { name: string }[]; updatedAt: string }
@@ -324,6 +338,7 @@ const fromGithub = (list: unknown): MergeRequest[] =>
         ?.number ?? null,
     sha: one.headRefOid,
     ci: null,
+    canMerge: false,
   }))
 
 type GithubRun = {
@@ -394,6 +409,32 @@ const fromGithubCi = (answer: unknown): Detail[] =>
     }),
   )
 
+// shortcut: GitHub takes seconds to tell mergeStateStatus, so only the 20 newest get a Merge button; page it if older ones need one
+const GITHUB_MERGE_STATE = `query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    viewerPermission
+    pullRequests(states: OPEN, orderBy: { field: CREATED_AT, direction: DESC }, first: 20) {
+      nodes { number headRefOid isDraft mergeStateStatus }
+    }
+  }
+}`
+type GithubMergeState = {
+  viewerPermission: string | null
+  pullRequests: { nodes: { number: number; headRefOid: string; isDraft: boolean; mergeStateStatus: string }[] }
+}
+const MERGEABLE = ['CLEAN', 'HAS_HOOKS', 'UNSTABLE']
+const MERGERS = ['WRITE', 'MAINTAIN', 'ADMIN']
+
+const fromGithubMergeState = (answer: unknown): Detail[] => {
+  const { viewerPermission, pullRequests } = (answer as { data: { repository: GithubMergeState } }).data.repository
+  const isMerger = viewerPermission !== null && MERGERS.includes(viewerPermission)
+  return pullRequests.nodes.map(one => ({
+    number: one.number,
+    sha: one.headRefOid,
+    canMerge: isMerger && !one.isDraft && MERGEABLE.includes(one.mergeStateStatus),
+  }))
+}
+
 // gh's closed state holds the merged ones too: is:unmerged keeps those closed without merge.
 const SEARCH: Record<MergeRequestPages['filter'], string> = {
   merged: 'sort:updated-desc',
@@ -411,7 +452,7 @@ const github: Driver = {
   fetch: async run => {
     // gh issue list, unlike the REST issues endpoint, leaves pull requests out.
     // shortcut: only the first 100 open issues, labels and pull requests, add paging when a repo outgrows it
-    const [project, issues, mergeRequests, pipelines, ci] = await Promise.all([
+    const [project, issues, mergeRequests, pipelines, ci, mergeState] = await Promise.all([
       gh(run, ['repo', 'view', '--json', 'name,defaultBranchRef']),
       settle(
         'gh',
@@ -435,13 +476,14 @@ const github: Driver = {
         gh(run, ['run', 'list', '--limit', String(PIPELINE_LIMIT), '--json', RUN_FIELDS]).then(fromGithubRuns),
       ),
       settle('gh', ghQuery(run, GITHUB_CI).then(fromGithubCi)),
+      settle('gh', ghQuery(run, GITHUB_MERGE_STATE).then(fromGithubMergeState)),
     ])
     const { name, defaultBranchRef } = project as { name: string; defaultBranchRef: { name: string } }
     return {
       project: name,
       defaultBranch: defaultBranchRef.name,
       issues,
-      mergeRequests: withDetails(mergeRequests, [ci]),
+      mergeRequests: withDetails(mergeRequests, [ci, mergeState]),
       pipelines,
     }
   },
@@ -464,6 +506,22 @@ const github: Driver = {
       ]),
     )
     return { items: all.slice(end - PAGE_SIZE, end), hasMore: all.length > end }
+  },
+  merge: async (run, one) => {
+    // not gh pr merge, which can turn on auto-merge instead of merging
+    const { viewerDefaultMergeMethod } = (await gh(run, ['repo', 'view', '--json', 'viewerDefaultMergeMethod'])) as {
+      viewerDefaultMergeMethod: string
+    }
+    await gh(run, [
+      'api',
+      `repos/{owner}/{repo}/pulls/${one.number}/merge`,
+      '-X',
+      'PUT',
+      '-f',
+      `sha=${one.sha}`,
+      '-f',
+      `merge_method=${viewerDefaultMergeMethod.toLowerCase()}`,
+    ])
   },
 }
 

@@ -15,6 +15,8 @@ export type MergeRequest = {
   sha: string
   // the CI of the head commit; null when none ran, when the tracker did not tell, and once merged or closed
   ci: PipelineState | null
+  // the tracker says it can be merged now, and by this user; false when it did not tell, and once merged or closed
+  canMerge: boolean
 }
 // open loads with every refresh; merged and closed a page at a time, on demand.
 export type MergeRequestFilter = 'open' | 'merged' | 'closed'
@@ -53,8 +55,8 @@ export type Roles = {
   readyForHuman: string
   wayfinderMap: string
 }
-// What a confirm row asks about: a card's issue by its number, or a toolbar button's Action.
-export type ConfirmTarget = number | 'new-issue' | 'retro'
+// What a confirm row asks about: a card's issue by its number, a merge request (on GitLab an issue can have the same number), or a toolbar button's Action.
+export type ConfirmTarget = number | `mr:${number}` | 'new-issue' | 'retro'
 // The model each Action's picker starts from, from the plugin's options: an alias, a full id, or session.
 export type Models = {
   // false: no picker, and Actions run on the session's model

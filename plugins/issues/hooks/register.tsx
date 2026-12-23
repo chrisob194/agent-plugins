@@ -99,6 +99,15 @@ const STATES: Record<PipelineState, { icon: string; color: string }> = {
   canceled: { icon: '⊘', color: GREY },
   skipped: { icon: '»', color: LIGHT_GREY },
 }
+// What the merge's confirm row warns of; only a passed CI needs no word.
+const CI_WARNINGS: Record<PipelineState, string | null> = {
+  running: 'CI still running',
+  waiting: 'CI still waiting',
+  passed: null,
+  failed: 'CI failed',
+  canceled: 'CI canceled',
+  skipped: 'CI skipped',
+}
 // The states still under way, which the tab label counts.
 const isActive = (one: Pipeline) => one.state === 'running' || one.state === 'waiting'
 const FILTERS: MergeRequestFilter[] = ['open', 'merged', 'closed']
@@ -506,6 +515,32 @@ const refresh = async ($: EngineInterface, trigger: string) => {
   } finally {
     isRunning = false
   }
+}
+
+// The merges under way, by the page of their merge request.
+const merging = new Set<string>()
+
+// Not an Action: it leaves the session and the clone alone, so it neither waits for Claude nor takes the lock.
+const mergeNow = async ($: EngineInterface, one: MergeRequest, sigil: string) => {
+  const name = `${sigil}${one.number}`
+  // claimed before any await, so a second press never sends a second merge
+  const isUnderWay = merging.has(one.url)
+  merging.add(one.url)
+  await confirm($, null)
+  if (isUnderWay) {
+    await $.ui.toast(`${name} is already being merged.`)
+    return
+  }
+  let outcome = `Merged ${name} ${one.title}`
+  try {
+    await (await driverOf($)).merge(runIn($), one)
+  } catch (err) {
+    outcome = `Merge of ${name} failed: ${messageOf(err)}`
+  } finally {
+    merging.delete(one.url)
+  }
+  await $.ui.toast(outcome)
+  await refresh($, 'after a merge')
 }
 
 // The toolbar, in its order: a new button is one more entry here.
@@ -921,34 +956,51 @@ export const register: Register = (on, options) => {
         <Text color={color} bold>{`[${text}]`}</Text>
       </Box>
     )
-    const mergeRequestCard = (one: MergeRequest) => (
-      <Box flexDirection="column" borderStyle="round" borderColor={GREY} borderDimColor paddingX={1}>
-        <Box gap={1}>
-          {one.ci !== null && (
-            <Box flexShrink={0}>
-              <Text color={STATES[one.ci].color} bold>
-                {STATES[one.ci].icon}
-              </Text>
+    const mergeRequestCard = (one: MergeRequest) => {
+      const target = `mr:${one.number}` as const
+      const warning = one.ci && CI_WARNINGS[one.ci]
+      return (
+        <Box flexDirection="column" borderStyle="round" borderColor={GREY} borderDimColor paddingX={1}>
+          <Box gap={1}>
+            {one.ci !== null && (
+              <Box flexShrink={0}>
+                <Text color={STATES[one.ci].color} bold>
+                  {STATES[one.ci].icon}
+                </Text>
+              </Box>
+            )}
+            <Box flexGrow={1} flexShrink={1}>
+              <Text wrap="wrap">{mergeRequestLink(one, AMBER, one.title)}</Text>
             </Box>
-          )}
-          <Box flexGrow={1} flexShrink={1}>
-            <Text wrap="wrap">{mergeRequestLink(one, AMBER, one.title)}</Text>
+            {one.draft && badge('draft', GREY)}
+            {one.conflicts && badge('conflicts', TONES.bad!)}
+            {one.canMerge && confirmingTarget !== target && (
+              <Button key={`merge:${one.number}`} variant="primary" onPress={() => confirm($, target)}>
+                <Text>Merge</Text>
+              </Button>
+            )}
           </Box>
-          {one.draft && badge('draft', GREY)}
-          {one.conflicts && badge('conflicts', TONES.bad!)}
+          {one.canMerge &&
+            confirmingTarget === target &&
+            askRow(target, [
+              warning && <Text color={AMBER}>{warning}</Text>,
+              <Button key={`run:${target}`} variant="primary" onPress={() => mergeNow($, one, words.sigil)}>
+                <Text>{`Merge ${words.sigil}${one.number}`}</Text>
+              </Button>,
+            ])}
+          <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>
+            <Box flexWrap="wrap" columnGap={1} flexShrink={1}>
+              <Text color={TONES.branch}>{one.sourceBranch}</Text>
+              {one.author !== '' && <Text dimColor>{`@${one.author}`}</Text>}
+              {one.issue !== null && <Text color={AMBER}>{`#${one.issue}`}</Text>}
+            </Box>
+            <Box flexShrink={0}>
+              <Text dimColor>{age(now - Date.parse(one.updatedAt))}</Text>
+            </Box>
+          </Box>
         </Box>
-        <Box flexWrap="wrap" justifyContent="space-between" columnGap={2}>
-          <Box flexWrap="wrap" columnGap={1} flexShrink={1}>
-            <Text color={TONES.branch}>{one.sourceBranch}</Text>
-            {one.author !== '' && <Text dimColor>{`@${one.author}`}</Text>}
-            {one.issue !== null && <Text color={AMBER}>{`#${one.issue}`}</Text>}
-          </Box>
-          <Box flexShrink={0}>
-            <Text dimColor>{age(now - Date.parse(one.updatedAt))}</Text>
-          </Box>
-        </Box>
-      </Box>
-    )
+      )
+    }
 
     // ↗ and the id in one Link, so either opens the pipeline; its branch opens the open merge request from it, if any.
     const pipelineCard = (one: Pipeline) => {
