@@ -18,6 +18,8 @@ export const REMOTE = {
   gitlab: 'https://gitlab.example.com/team/my-project.git',
 }
 export const CLI = { github: 'gh', gitlab: 'glab' }
+// The tracker calls of one refresh: project, issues, labels, merge requests, pipelines, and the details of the merge requests.
+export const REFRESH_CALLS = { github: 5 + 1, gitlab: 5 + 1 }
 // The branch glyph each surface draws: a Nerd Font one on the terminal only.
 export const GLYPH: Record<(typeof SURFACES)[number], string> = { terminal: '\ue0a0', desktop: '⎇' }
 // The indicator's whole text on a surface, e.g. onBranch('terminal', 'main [⇣3]').
@@ -111,8 +113,12 @@ type MrFixture = {
   // the issues a GitHub pull request closes, in this repo and in another; GitLab reads the branch instead
   closes: number[]
   closesElsewhere: number[]
+  // the head commit, in the list and in the calls of its own that tell its CI and merge state
+  sha: string
+  // the CI as each tracker's GraphQL words it; null when none ran
+  ci: { github: string; gitlab: string } | null
 }
-const mr = (number: number, title: string, branch: string, more: Partial<MrFixture> = {}): MrFixture => ({
+export const mr = (number: number, title: string, branch: string, more: Partial<MrFixture> = {}): MrFixture => ({
   number,
   title,
   branch,
@@ -123,6 +129,8 @@ const mr = (number: number, title: string, branch: string, more: Partial<MrFixtu
   conflicts: false,
   closes: [],
   closesElsewhere: [],
+  sha: `sha-${number}`,
+  ci: null,
   ...more,
 })
 // #12 closes #40 on both trackers; #14's branch names #37, which only GitLab reads, and on GitHub it closes another repo's #37.
@@ -142,6 +150,7 @@ const asGithubPr = (one: MrFixture) => ({
   isDraft: one.draft,
   mergeable: one.conflicts ? 'CONFLICTING' : 'MERGEABLE',
   headRefName: one.branch,
+  headRefOid: one.sha,
   author: { id: 'U_1', is_bot: false, login: one.author, name: '' },
   updatedAt: new Date(NOW - one.age).toISOString(),
   closingIssuesReferences: [
@@ -164,9 +173,43 @@ const asGitlabMr = (one: MrFixture) => ({
   draft: one.draft,
   has_conflicts: one.conflicts,
   source_branch: one.branch,
+  sha: one.sha,
   author: { id: 1, username: one.author },
   updated_at: new Date(NOW - one.age).toISOString(),
 })
+// What the trackers' GraphQL answers on the open merge requests, as many as the query asks for.
+const graphqlAnswer = (world: World, cli: string, argv: string[]) => {
+  const query = argv.find(arg => arg.startsWith('query='))!
+  const first = Number(/first: ?(\d+)/.exec(query)?.[1])
+  const open = world.mergeRequests.filter(one => one.state === 'open').slice(0, first)
+  if (cli === 'glab')
+    return {
+      data: {
+        project: {
+          mergeRequests: {
+            nodes: open.map(one => ({
+              iid: String(one.number),
+              diffHeadSha: one.sha,
+              headPipeline: one.ci && { status: one.ci.gitlab },
+            })),
+          },
+        },
+      },
+    }
+  return {
+    data: {
+      repository: {
+        pullRequests: {
+          nodes: open.map(one => ({
+            number: one.number,
+            headRefOid: one.sha,
+            statusCheckRollup: one.ci && { state: one.ci.github },
+          })),
+        },
+      },
+    },
+  }
+}
 // n merge requests in one state, newest first.
 export const history = (state: MergeRequestFilter, n: number, from: number) =>
   Array.from({ length: n }, (_, i) =>
@@ -281,6 +324,8 @@ export type World = {
   // stderr of the issues call alone, of the merge requests call alone
   issuesFailure?: string
   mergeRequestsFailure?: string
+  // stderr of the call for their CI alone (on GitLab it tells the merge state too)
+  ciFailure?: string
   // every merge requests call's argv
   mergeRequestCalls: string[][]
   // newest first
@@ -523,6 +568,10 @@ export const setup = async ($: Parameters<TestBody>[0], on: On, world: World) =>
     }
     if (world.failure !== undefined) return failed(world.failure)
     if (isIssues && world.issuesFailure !== undefined) return failed(world.issuesFailure)
+    if (argv[2] === 'graphql') {
+      if (world.ciFailure !== undefined) return failed(world.ciFailure)
+      return ok(graphqlAnswer(world, cli!, argv))
+    }
     if (isMergeRequests) {
       world.mergeRequestCalls.push(argv)
       if (world.mergeRequestsFailure !== undefined) return failed(world.mergeRequestsFailure)

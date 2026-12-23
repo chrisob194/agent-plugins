@@ -123,7 +123,7 @@ const EMPTY: Snapshot = {
   defaultBranch: null,
 }
 const snapshot = atom({ plugin: 'issues', key: 'snapshot' } as const, EMPTY, {
-  shape: 'snapshot-8',
+  shape: 'snapshot-9',
 })
 const filter = atom({ plugin: 'issues', key: 'filter' } as const, null)
 const nextCheckAt = atom({ plugin: 'issues', key: 'nextCheckAt' } as const, 0)
@@ -924,6 +924,13 @@ export const register: Register = (on, options) => {
     const mergeRequestCard = (one: MergeRequest) => (
       <Box flexDirection="column" borderStyle="round" borderColor={GREY} borderDimColor paddingX={1}>
         <Box gap={1}>
+          {one.ci !== null && (
+            <Box flexShrink={0}>
+              <Text color={STATES[one.ci].color} bold>
+                {STATES[one.ci].icon}
+              </Text>
+            </Box>
+          )}
           <Box flexGrow={1} flexShrink={1}>
             <Text wrap="wrap">{mergeRequestLink(one, AMBER, one.title)}</Text>
           </Box>

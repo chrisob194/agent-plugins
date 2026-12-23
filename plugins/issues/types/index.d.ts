@@ -11,6 +11,10 @@ export type MergeRequest = {
   updatedAt: string
   // the issue it closes: GitHub's first closing reference in this repo, GitLab's <iid>- branch prefix; null when none
   issue: number | null
+  // the head commit the item was read at
+  sha: string
+  // the CI of the head commit; null when none ran, when the tracker did not tell, and once merged or closed
+  ci: PipelineState | null
 }
 // open loads with every refresh; merged and closed a page at a time, on demand.
 export type MergeRequestFilter = 'open' | 'merged' | 'closed'

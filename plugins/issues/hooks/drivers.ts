@@ -135,6 +135,20 @@ const withHash = (color: string) => (color.startsWith('#') ? color : `#${color}`
 const labelsOf = (list: unknown): Label[] =>
   (list as Label[]).map(({ name, color }) => ({ name, color: withHash(color) }))
 
+// What a call of its own tells about an open merge request, so the list never waits on it to be right.
+type Detail = Pick<MergeRequest, 'number' | 'sha'> & Partial<Pick<MergeRequest, 'ci'>>
+
+// A failed call adds nothing; one that saw another head commit does not speak of the listed one.
+const withDetails = (list: Outcome<MergeRequest[]>, calls: Outcome<Detail[]>[]): Outcome<MergeRequest[]> => {
+  if (!list.ok) return list
+  const details = calls.flatMap(one => (one.ok ? one.value : []))
+  const add = (one: MergeRequest) =>
+    details
+      .filter(it => it.number === one.number && it.sha === one.sha)
+      .reduce<MergeRequest>((all, it) => ({ ...all, ...it }), one)
+  return { ok: true, value: list.value.map(add) }
+}
+
 type GitlabIssue = { iid: number; title: string; labels: string[]; updated_at: string }
 type GitlabMergeRequest = {
   iid: number
@@ -143,6 +157,7 @@ type GitlabMergeRequest = {
   draft: boolean
   has_conflicts: boolean
   source_branch: string
+  sha: string
   author: { username: string } | null
   updated_at: string
 }
@@ -158,6 +173,8 @@ const fromGitlab = (list: unknown): MergeRequest[] =>
     author: one.author?.username ?? '',
     updatedAt: one.updated_at,
     issue: issueOfBranch(one.source_branch),
+    sha: one.sha,
+    ci: null,
   }))
 
 type GitlabPipeline = {
@@ -198,6 +215,25 @@ const fromGitlabPipelines = (list: unknown): Pipeline[] =>
     commit: null,
   }))
 
+const GITLAB_DETAILS = `query($path: ID!) {
+  project(fullPath: $path) {
+    mergeRequests(state: opened, sort: CREATED_DESC, first: 100) {
+      nodes { iid diffHeadSha headPipeline { status } }
+    }
+  }
+}`
+type GitlabDetail = { iid: string; diffHeadSha: string; headPipeline: { status: string } | null }
+
+const fromGitlabDetails = (answer: unknown): Detail[] =>
+  (answer as { data: { project: { mergeRequests: { nodes: GitlabDetail[] } } } }).data.project.mergeRequests.nodes.map(
+    one => ({
+      number: Number(one.iid),
+      sha: one.diffHeadSha,
+      // GraphQL shouts the states the REST list whispers
+      ci: one.headPipeline && gitlabState(one.headPipeline.status.toLowerCase()).state,
+    }),
+  )
+
 const glab = jsonCli('glab', 'GitLab')
 const gitlab: Driver = {
   name: 'gitlab',
@@ -205,7 +241,7 @@ const gitlab: Driver = {
   recognize: recognizer('glab', ['mr', 'ci', 'pipeline'], /\b(?:merge_requests|pipelines)\b/),
   fetch: async run => {
     // shortcut: only the first 100 open issues, labels and merge requests, add paging when a project outgrows it
-    const [project, issues, mergeRequests, pipelines] = await Promise.all([
+    const [project, issues, mergeRequests, pipelines, details] = await Promise.all([
       glab(run, ['api', 'projects/:id']),
       settle(
         'glab',
@@ -229,9 +265,20 @@ const gitlab: Driver = {
           fromGitlabPipelines,
         ),
       ),
+      // the REST list tells no pipeline
+      settle(
+        'glab',
+        glab(run, ['api', 'graphql', '-F', 'path=:fullpath', '-f', `query=${GITLAB_DETAILS}`]).then(fromGitlabDetails),
+      ),
     ])
     const { name, default_branch } = project as { name: string; default_branch: string }
-    return { project: name, defaultBranch: default_branch, issues, mergeRequests, pipelines }
+    return {
+      project: name,
+      defaultBranch: default_branch,
+      issues,
+      mergeRequests: withDetails(mergeRequests, [details]),
+      pipelines,
+    }
   },
   fetchPage: async (run, filter, page) => {
     const items = fromGitlab(
@@ -253,11 +300,13 @@ type GithubPullRequest = {
   isDraft: boolean
   mergeable: string
   headRefName: string
+  headRefOid: string
   author: { login: string } | null
   updatedAt: string
   closingIssuesReferences: { number: number; url: string }[]
 }
-const PR_FIELDS = 'number,title,url,isDraft,mergeable,headRefName,author,updatedAt,closingIssuesReferences'
+// No statusCheckRollup here: gh expands it to every job, and GitHub answers 502 on a busy repo.
+const PR_FIELDS = 'number,title,url,isDraft,mergeable,headRefName,headRefOid,author,updatedAt,closingIssuesReferences'
 
 const fromGithub = (list: unknown): MergeRequest[] =>
   (list as GithubPullRequest[]).map(one => ({
@@ -273,6 +322,8 @@ const fromGithub = (list: unknown): MergeRequest[] =>
     issue:
       one.closingIssuesReferences.find(ref => ref.url.startsWith(one.url.replace(/\/pull\/\d+$/, '/issues/')))
         ?.number ?? null,
+    sha: one.headRefOid,
+    ci: null,
   }))
 
 type GithubRun = {
@@ -320,6 +371,29 @@ const fromGithubRuns = (list: unknown): Pipeline[] =>
     commit: one.displayTitle || null,
   }))
 
+// One state for all the checks of a commit, however many ran.
+const rollupState = stateOf(
+  { success: 'passed', failure: 'failed', error: 'failed', pending: 'running', expected: 'running' },
+  [],
+)
+const GITHUB_CI = `query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: OPEN, orderBy: { field: CREATED_AT, direction: DESC }, first: 100) {
+      nodes { number headRefOid statusCheckRollup { state } }
+    }
+  }
+}`
+type GithubCi = { number: number; headRefOid: string; statusCheckRollup: { state: string } | null }
+
+const fromGithubCi = (answer: unknown): Detail[] =>
+  (answer as { data: { repository: { pullRequests: { nodes: GithubCi[] } } } }).data.repository.pullRequests.nodes.map(
+    one => ({
+      number: one.number,
+      sha: one.headRefOid,
+      ci: one.statusCheckRollup && rollupState(one.statusCheckRollup.state.toLowerCase()).state,
+    }),
+  )
+
 // gh's closed state holds the merged ones too: is:unmerged keeps those closed without merge.
 const SEARCH: Record<MergeRequestPages['filter'], string> = {
   merged: 'sort:updated-desc',
@@ -327,6 +401,9 @@ const SEARCH: Record<MergeRequestPages['filter'], string> = {
 }
 
 const gh = jsonCli('gh', 'GitHub')
+// gh fills {owner} and {repo} with the repo it finds from the remote, as its own commands do.
+const ghQuery = (run: Run, query: string) =>
+  gh(run, ['api', 'graphql', '-F', 'owner={owner}', '-F', 'name={repo}', '-f', `query=${query}`])
 const github: Driver = {
   name: 'github',
   cli: 'gh',
@@ -334,7 +411,7 @@ const github: Driver = {
   fetch: async run => {
     // gh issue list, unlike the REST issues endpoint, leaves pull requests out.
     // shortcut: only the first 100 open issues, labels and pull requests, add paging when a repo outgrows it
-    const [project, issues, mergeRequests, pipelines] = await Promise.all([
+    const [project, issues, mergeRequests, pipelines, ci] = await Promise.all([
       gh(run, ['repo', 'view', '--json', 'name,defaultBranchRef']),
       settle(
         'gh',
@@ -357,9 +434,16 @@ const github: Driver = {
         'gh',
         gh(run, ['run', 'list', '--limit', String(PIPELINE_LIMIT), '--json', RUN_FIELDS]).then(fromGithubRuns),
       ),
+      settle('gh', ghQuery(run, GITHUB_CI).then(fromGithubCi)),
     ])
     const { name, defaultBranchRef } = project as { name: string; defaultBranchRef: { name: string } }
-    return { project: name, defaultBranch: defaultBranchRef.name, issues, mergeRequests, pipelines }
+    return {
+      project: name,
+      defaultBranch: defaultBranchRef.name,
+      issues,
+      mergeRequests: withDetails(mergeRequests, [ci]),
+      pipelines,
+    }
   },
   fetchPage: async (run, filter, page) => {
     // gh pr list has no offset: it asks for every page so far, and one more item to tell whether more follow.

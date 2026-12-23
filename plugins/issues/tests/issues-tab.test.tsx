@@ -14,9 +14,13 @@ import {
   ISSUES,
   setup,
   newWorld,
+  type World,
   withOptions,
   picker,
 } from './world'
+
+// The tracker CLIs that ran, each once.
+const clisOf = (world: World) => [...new Set(world.calls.map(argv => argv[0]))]
 
 // The Issues tab: its cards and filters, the tracker and settings behind it, and what refreshes it.
 
@@ -59,7 +63,7 @@ for (const tracker of TRACKERS)
     }
   })
 
-test('github: issues come from gh issue list (no pull requests), never gh api', async ($, on) => {
+test('github: issues come from gh issue list (no pull requests), never the REST API', async ($, on) => {
   const world = newWorld('github')
   await setup($, on, world)
   expect(world.calls).toContainEqual([
@@ -75,13 +79,13 @@ test('github: issues come from gh issue list (no pull requests), never gh api', 
   ])
   expect(world.calls).toContainEqual(['gh', 'label', 'list', '--limit', '100', '--json', 'name,color'])
   expect(world.calls).toContainEqual(['gh', 'repo', 'view', '--json', 'name,defaultBranchRef'])
-  expect(world.calls.filter(argv => argv[1] === 'api')).toEqual([])
+  expect(world.calls.filter(argv => argv[1] === 'api' && argv[2] !== 'graphql')).toEqual([])
 })
 
 test('tracker auto: a github.com remote reads GitHub, gitlab.com and self-hosted read GitLab', async ($, on) => {
   const world = newWorld('github')
   const { clock } = await setup($, on, world)
-  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh', 'gh', 'gh'])
+  expect(clisOf(world)).toEqual(['gh'])
   for (const [remote, cli] of [
     ['git@gitlab.com:team/my-project.git', 'glab'],
     ['ssh://git@git.corp.example:2222/team/my-project.git', 'glab'],
@@ -92,8 +96,7 @@ test('tracker auto: a github.com remote reads GitHub, gitlab.com and self-hosted
     await clock.advance(61_000)
     await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
     await clock.settle()
-    expect(world.calls.map(argv => argv[0])).toContain(cli)
-    expect(new Set(world.calls.map(argv => argv[0])).size).toBe(1)
+    expect(clisOf(world)).toEqual([cli])
   }
 })
 
@@ -101,14 +104,14 @@ test('tracker auto with no remote falls back to GitLab', async ($, on) => {
   const world = newWorld()
   world.remote = null
   await setup($, on, world)
-  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab', 'glab'])
+  expect(clisOf(world)).toEqual(['glab'])
 })
 
 test('an explicit tracker in the merged settings wins over the remote', async ($, on) => {
   const world = newWorld('github')
   world.pluginConfigs = withOptions({ tracker: 'gitlab' })
   await setup($, on, world)
-  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab', 'glab'])
+  expect(clisOf(world)).toEqual(['glab'])
 })
 
 test(
@@ -117,20 +120,20 @@ test(
   async ($, on) => {
     const world = newWorld('gitlab')
     await setup($, on, world)
-    expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh', 'gh', 'gh'])
+    expect(clisOf(world)).toEqual(['gh'])
   },
 )
 
 test('a settings change mid-session applies at the next refresh', async ($, on) => {
   const world = newWorld('github')
   const { clock } = await setup($, on, world)
-  expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh', 'gh', 'gh'])
+  expect(clisOf(world)).toEqual(['gh'])
   world.pluginConfigs = withOptions({ tracker: 'gitlab' })
   world.calls = []
   await clock.advance(61_000)
   await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
   await clock.settle()
-  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab', 'glab'])
+  expect(clisOf(world)).toEqual(['glab'])
 })
 
 test(
@@ -140,13 +143,13 @@ test(
     const world = newWorld('github')
     world.pluginConfigs = withOptions({ tracker: 'gitlab' })
     const { clock } = await setup($, on, world)
-    expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab', 'glab'])
+    expect(clisOf(world)).toEqual(['glab'])
     world.pluginConfigs = withOptions({})
     world.calls = []
     await clock.advance(61_000)
     await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
     await clock.settle()
-    expect(world.calls.map(argv => argv[0])).toEqual(['gh', 'gh', 'gh', 'gh', 'gh'])
+    expect(clisOf(world)).toEqual(['gh'])
   },
 )
 
@@ -182,7 +185,7 @@ test('a --plugin-dir key (issues@inline) is read too', async ($, on) => {
     'issues@inline': { options: { tracker: 'gitlab' } },
   }
   await setup($, on, world)
-  expect(world.calls.map(argv => argv[0])).toEqual(['glab', 'glab', 'glab', 'glab', 'glab'])
+  expect(clisOf(world)).toEqual(['glab'])
 })
 
 test('separators never wrap: one fixed rule clipped by a one-row box, at any width', async ($, on) => {
